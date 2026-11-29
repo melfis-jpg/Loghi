@@ -4,24 +4,42 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 
-# URL delle sorgenti ufficiali
-URL_SKY_UK = "https://www.open-epg.com/files/unitedkingdom.xml.gz"
-URL_DAZN_IT = "https://www.open-epg.com/files/italy8.xml.gz"
-URL_EPG_IT1 = "https://epgshare01.online/epgshare01/epg_ripper_IT1.xml.gz"
+# Lista unificata di tutte le sorgenti EPG (senza duplicati)
+EPG_SOURCES = [
+    "https://www.open-epg.com/files/unitedkingdom.xml.gz",
+    "https://www.open-epg.com/files/italy8.xml.gz",
+    "https://epgshare01.online/epgshare01/epg_ripper_IT1.xml.gz",
+    "https://raw.githubusercontent.com/matthuisman/i.mjh.nz/refs/heads/master/SamsungTVPlus/it.xml",
+    "https://raw.githubusercontent.com/matthuisman/i.mjh.nz/refs/heads/master/PlutoTV/it.xml",
+    "https://epgshare01.online/epgshare01/epg_ripper_PLEX1.xml.gz",
+    "https://epgshare01.online/epgshare01/epg_ripper_CH1.xml.gz",
+    "https://epgshare01.online/epgshare01/epg_ripper_DUMMY_CHANNELS.xml.gz",
+    "https://raw.githubusercontent.com/matthuisman/i.mjh.nz/refs/heads/master/world/epg.xml",
+    "https://www.epgitalia.tv/guide2",
+    "https://epgshare01.online/epgshare01/epg_ripper_RAKUTEN1.xml.gz",
+]
 
-def download_and_parse_xml(url):
-    """Scarica e decomprime un file XML.GZ remoto in sicurezza"""
+
+def download_and_parse_xml(url, timeout=30):
+    """Scarica e fa il parsing di un XML remoto (supporta sia .gz sia .xml plain)."""
     try:
-        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-        with urllib.request.urlopen(req, timeout=25) as response:
-            with gzip.open(response, 'rt', encoding='utf-8', errors='ignore') as f:
-                return ET.parse(f).getroot()
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            raw_data = response.read()
+
+        if url.lower().endswith(".gz") or raw_data[:2] == b"\x1f\x8b":
+            xml_text = gzip.decompress(raw_data).decode("utf-8", errors="ignore")
+        else:
+            xml_text = raw_data.decode("utf-8", errors="ignore")
+
+        return ET.fromstring(xml_text)
     except Exception as e:
         print(f"Avviso download/parsing {url}: {e}")
         return None
 
+
 def add_programme(root, ch_id, start_dt, stop_dt, title, desc):
-    """Aggiunge un tag <programme> formattato correttamente"""
+    """Aggiunge un tag <programme> formattato correttamente."""
     prog = ET.SubElement(root, "programme", attrib={
         "start": start_dt.strftime("%Y%m%d%H%M%S +0100"),
         "stop": stop_dt.strftime("%Y%m%d%H%M%S +0100"),
@@ -30,43 +48,44 @@ def add_programme(root, ch_id, start_dt, stop_dt, title, desc):
     ET.SubElement(prog, "title", attrib={"lang": "it"}).text = title
     ET.SubElement(prog, "desc", attrib={"lang": "it"}).text = desc
 
+
 def generate_epg():
     root = ET.Element("tv", attrib={"generator-info-name": "Ultimate-Hybrid-EPG"})
     now = datetime.now()
+    seen_channels = set()
 
-    # 1. DAZN (Zonadazn 2, 3, 4)
-    dazn_root = download_and_parse_xml(URL_DAZN_IT)
-    if dazn_root is not None:
+    # 1 e 2. Caricamento ed estrazione DAZN, Sky Sport 1 e Sky Sports Football da tutte le sorgenti
+    for url in EPG_SOURCES:
+        source = download_and_parse_xml(url)
+        if source is None:
+            continue
+
         try:
-            for channel in dazn_root.findall("channel"):
-                ch_id = channel.get("id", "").lower()
-                if "dazn" in ch_id:
-                    root.append(channel)
-            for programme in dazn_root.findall("programme"):
-                ch_ref = programme.get("channel", "").lower()
-                if "dazn" in ch_ref:
+            for channel in source.findall("channel"):
+                raw_ch_id = channel.get("id") or ""
+                ch_id = raw_ch_id.lower()
+                ch_name = "".join(channel.itertext()).lower()
+                if (
+                    "dazn" in ch_id
+                    or "skysportuno" in ch_id
+                    or "sky sport uno" in ch_name
+                    or "skysportsfootball" in ch_id
+                    or "football" in ch_id
+                ):
+                    if ch_id and ch_id not in seen_channels:
+                        seen_channels.add(ch_id)
+                        root.append(channel)
+
+            for programme in source.findall("programme"):
+                ch_ref = (programme.get("channel") or "").lower()
+                if (
+                    "dazn" in ch_ref
+                    or "skysportuno" in ch_ref
+                    or "skysportsfootball" in ch_ref
+                ):
                     root.append(programme)
         except Exception as e:
-            print(f"Errore DAZN: {e}")
-
-    # 2. SKY SPORTS FOOTBALL UK E SKY SPORT 1
-    sky_root = download_and_parse_xml(URL_SKY_UK)
-    it1_root = download_and_parse_xml(URL_EPG_IT1)
-    
-    for source in [it1_root, sky_root]:
-        if source is not None:
-            try:
-                for channel in source.findall("channel"):
-                    ch_id = channel.get("id", "").lower()
-                    ch_name = "".join(channel.itertext()).lower()
-                    if "skysportuno" in ch_id or "sky sport uno" in ch_name or "skysportsfootball" in ch_id or "football" in ch_id:
-                        root.append(channel)
-                for programme in source.findall("programme"):
-                    ch_ref = programme.get("channel", "").lower()
-                    if "skysportuno" in ch_ref or "skysportsfootball" in ch_ref:
-                        root.append(programme)
-            except Exception as e:
-                print(f"Errore Sky Sport channels: {e}")
+            print(f"Errore filtraggio sorgente {url}: {e}")
 
     # 3. CANALI SPECIALI, LOCALI E SKY PRIMAFILA (Vetrina + Da 1 a 18 + 4K)
     channels_data = {
@@ -251,9 +270,11 @@ def generate_epg():
     }
 
     for ch_id, data in channels_data.items():
-        ch_elem = ET.SubElement(root, "channel", attrib={"id": ch_id})
-        display_name = ET.SubElement(ch_elem, "display-name", attrib={"lang": "it"})
-        display_name.text = data["name"]
+        if ch_id.lower() not in seen_channels:
+            seen_channels.add(ch_id.lower())
+            ch_elem = ET.SubElement(root, "channel", attrib={"id": ch_id})
+            display_name = ET.SubElement(ch_elem, "display-name", attrib={"lang": "it"})
+            display_name.text = data["name"]
 
         # Aggiunta programmi ciclici per i canali standard (Man-Ga, Top Calcio, Canale 21)
         if "shows" in data:
