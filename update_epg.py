@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 # Lista unificata di tutte le sorgenti EPG (senza duplicati)
 EPG_SOURCES = [
     "https://www.open-epg.com/files/unitedkingdom.xml.gz",
+    "https://iptv-epg.org/files/epg-it.xml.gz",
     "https://www.open-epg.com/files/italy8.xml.gz",
     "https://epgshare01.online/epgshare01/epg_ripper_IT1.xml.gz",
     "https://raw.githubusercontent.com/matthuisman/i.mjh.nz/refs/heads/master/SamsungTVPlus/it.xml",
