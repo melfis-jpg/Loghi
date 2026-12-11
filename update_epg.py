@@ -577,9 +577,15 @@ def generate_epg():
                         )
                         add_programme(root, ch_id, start_dt, stop_dt, title, desc)
 
-    tree = ET.ElementTree(root)
-    tree.write("epg.xml", encoding="utf-8", xml_declaration=True)
-    print("File epg.xml generato con successo!")
+    # Salvataggio compresso in epg.xml.gz per rispettare il limite di 100 MB di GitHub
+    xml_bytes = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    with gzip.open("epg.xml.gz", "wb", compresslevel=6) as f_out:
+        f_out.write(xml_bytes)
+
+    if os.path.exists("epg.xml"):
+        os.remove("epg.xml")
+
+    print("File epg.xml.gz generato con successo!")
 
 
 if __name__ == "__main__":
