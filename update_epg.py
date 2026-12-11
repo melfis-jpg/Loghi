@@ -21,6 +21,15 @@ EPG_SOURCES = [
     "https://epgshare01.online/epgshare01/epg_ripper_RAKUTEN1.xml.gz",
 ]
 
+# Alias mirati per garantire l'aggancio ai canali fissi richiesti
+TARGET_CHANNEL_ALIASES = {
+    "SkySportFootball.uk": ["skysportsfootball", "skysportfootball", "skyfootballuk"],
+    "man-ga.it": ["manga"],
+    "TopCalcio24.it": ["topcalcio24", "topcalcio24hd"],
+    "Canale21.it": ["canale21"],
+    "AmazonPrimeVideo.it": ["amazonprimevideo", "primevideo"],
+}
+
 
 def normalize_name(text):
     """Normalizza un nome o ID canale (gestendo formati tipo Canale.5.it e Canale5.it)."""
@@ -62,6 +71,10 @@ def download_and_parse_xml(url, timeout=30):
             xml_text = gzip.decompress(raw_data).decode("utf-8", errors="ignore")
         else:
             xml_text = raw_data.decode("utf-8", errors="ignore")
+
+        xml_text = xml_text.lstrip("\ufeff").strip()
+        if not xml_text.startswith("<"):
+            raise ValueError("Risposta non XML")
 
         return ET.fromstring(xml_text)
     except Exception as e:
@@ -109,6 +122,8 @@ def generate_epg():
     canonical_to_variant = {}
     # Traccia gli ID/nomi normalizzati che hanno già ricevuto programmi dalle sorgenti esterne
     external_prog_channels = set()
+    # Conta i programmi reali ricevuti per ciascun ID normalizzato
+    external_prog_counts = {}
 
     # 1 e 2. Caricamento automatico di TUTTI i canali e programmi da tutte le sorgenti
     for url in EPG_SOURCES:
@@ -181,9 +196,13 @@ def generate_epg():
                     norm_to_canonical_id.get(normalize_name(raw_ref), raw_ref)
                 )
                 external_prog_channels.add(canonical_ref.lower())
+                external_prog_channels.add(raw_ref.lower())
                 norm_ref = normalize_name(canonical_ref)
-                if norm_ref:
-                    external_prog_channels.add(norm_ref)
+                norm_raw = normalize_name(raw_ref)
+                for k in (norm_ref, norm_raw):
+                    if k:
+                        external_prog_channels.add(k)
+                        external_prog_counts[k] = external_prog_counts.get(k, 0) + 1
 
                 root.append(clone_programme_for_channel(programme, canonical_ref))
 
@@ -198,6 +217,33 @@ def generate_epg():
                     root.append(clone_programme_for_channel(programme, variant_id))
         except Exception as e:
             print(f"Errore filtraggio sorgente {url}: {e}")
+
+    # Riassocia eventuali programmi trovati nelle guide esterne verso gli ID fissi target (es. SkySportFootball.uk)
+    existing_progs = list(root.findall("programme"))
+    for target_id, alias_norms in TARGET_CHANNEL_ALIASES.items():
+        alias_set = set(alias_norms) | {normalize_name(target_id)}
+        matched_progs = []
+        for p in existing_progs:
+            p_ch = (p.get("channel") or "").strip()
+            if not p_ch or p_ch.lower() == target_id.lower():
+                continue
+            p_norm = normalize_name(p_ch)
+            if p_norm in alias_set or any(a in p_norm for a in alias_set if len(a) >= 6):
+                matched_progs.append(p)
+
+        if matched_progs:
+            if target_id.lower() not in seen_channels:
+                seen_channels.add(target_id.lower())
+                t_ch = ET.Element("channel", attrib={"id": target_id})
+                ET.SubElement(t_ch, "display-name").text = target_id
+                root.append(t_ch)
+            for mp in matched_progs:
+                root.append(clone_programme_for_channel(mp, target_id))
+            external_prog_channels.add(target_id.lower())
+            external_prog_channels.add(normalize_name(target_id))
+            external_prog_counts[normalize_name(target_id)] = (
+                external_prog_counts.get(normalize_name(target_id), 0) + len(matched_progs)
+            )
 
     # 3. CANALI SPECIALI, LOCALI E SKY PRIMAFILA (Vetrina + Da 1 a 18 + 4K)
     channels_data = {
@@ -389,26 +435,25 @@ def generate_epg():
             display_name.text = data["name"]
 
         # Aggiunta programmi ciclici per i canali standard (Man-Ga, Top Calcio, Canale 21)
-        # solo se non sono già presenti programmi dalle sorgenti esterne
+        # solo se non sono già presenti programmi utili dalle sorgenti esterne
         if "shows" in data:
             mapped_id = norm_to_canonical_id.get(normalize_name(data["name"]), ch_id).lower()
-            has_external = (
-                ch_id.lower() in external_prog_channels
-                or mapped_id in external_prog_channels
-                or normalize_name(ch_id) in external_prog_channels
-                or normalize_name(data["name"]) in external_prog_channels
+            ext_count = max(
+                external_prog_counts.get(ch_id.lower(), 0),
+                external_prog_counts.get(mapped_id, 0),
+                external_prog_counts.get(normalize_name(ch_id), 0),
+                external_prog_counts.get(normalize_name(data["name"]), 0),
             )
-            if not has_external:
-                for day in range(-1, 4):
+            if ext_count < 4:
+                for day in range(-1, 5):
                     for i, (title, desc) in enumerate(data["shows"]):
                         start_time = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=day, hours=i*6)
                         stop_time = start_time + timedelta(hours=6)
-                        if stop_time > now:
-                            add_programme(root, ch_id, start_time, stop_time, title, desc)
+                        add_programme(root, ch_id, start_time, stop_time, title, desc)
 
         # Gestione Sky Primafila (Vetrina, da 1 a 18 e 4K) con blocchi giornalieri continui
         if "movie" in data:
-            for day in range(-1, 5):
+            for day in range(-1, 6):
                 base_date = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=day)
                 slots = [
                     ("00:00", "06:00", data["movie"], data["desc"]),
@@ -419,8 +464,7 @@ def generate_epg():
                 for start_h, stop_h, title, desc in slots:
                     start_dt = datetime.strptime(f"{base_date.strftime('%Y-%m-%d')} {start_h}", "%Y-%m-%d %H:%M")
                     stop_dt = datetime.strptime(f"{base_date.strftime('%Y-%m-%d')} {stop_h}", "%Y-%m-%d %H:%M") if stop_h != "23:59" else base_date.replace(hour=23, minute=59, second=59)
-                    if stop_dt >= now:
-                        add_programme(root, ch_id, start_dt, stop_dt, title, desc)
+                    add_programme(root, ch_id, start_dt, stop_dt, title, desc)
 
         # Gestione Amazon Prime Video (ID: AmazonPrimeVideo.it) senza sovrapposizioni
         if data.get("is_prime"):
@@ -429,13 +473,12 @@ def generate_epg():
                 {"date": "2026-12-09", "time": "19:30", "title": "UEFA Champions League: Borussia Dortmund vs Inter", "desc": "Diretta esclusiva in streaming su Amazon Prime Video."}
             ]
 
-            # Mappa partite attive (solo se non sono ancora terminate) per data YYYY-MM-DD
+            # Mappa partite per data YYYY-MM-DD (attive appena presenti nella lista)
             matches_by_date = {}
             for match in prime_matches:
                 match_start = datetime.strptime(f"{match['date']} {match['time']}", "%Y-%m-%d %H:%M")
                 match_stop = match_start + timedelta(hours=2, minutes=30)
-                if match_stop >= now:
-                    matches_by_date[match["date"]] = (match_start, match_stop, match["title"], match["desc"])
+                matches_by_date[match["date"]] = (match_start, match_stop, match["title"], match["desc"])
 
             for day in range(-1, 32):
                 base_date = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=day)
@@ -449,22 +492,19 @@ def generate_epg():
 
                     # Blocco notte/mattina/primo pomeriggio fino all'inizio della partita
                     if m_start > morning_end:
-                        if morning_end > now:
-                            add_programme(root, ch_id, day_start, morning_end, "Amazon Prime Video - Serie e Cinema", "Panoramica delle produzioni originali e cataloghi in streaming.")
-                        if m_start > now:
-                            add_programme(root, ch_id, max(morning_end, day_start), m_start, "Amazon Prime Video - Intrattenimento", "Show, film e programmi in onda sulla piattaforma.")
-                    elif m_start > day_start and m_start > now:
+                        add_programme(root, ch_id, day_start, morning_end, "Amazon Prime Video - Serie e Cinema", "Panoramica delle produzioni originali e cataloghi in streaming.")
+                        add_programme(root, ch_id, morning_end, m_start, "Amazon Prime Video - Intrattenimento", "Show, film e programmi in onda sulla piattaforma.")
+                    elif m_start > day_start:
                         add_programme(root, ch_id, day_start, m_start, "Amazon Prime Video - Programmazione Prime", "Film, serie TV ed eventi in streaming esclusivo.")
 
-                    # Evento partita (apparirà solo finché non è terminato)
-                    if m_stop >= now:
-                        add_programme(root, ch_id, m_start, m_stop, m_title, m_desc)
+                    # Evento partita
+                    add_programme(root, ch_id, m_start, m_stop, m_title, m_desc)
 
                     # Blocco post-partita fino a fine giornata
-                    if day_end > m_stop and day_end > now:
+                    if day_end > m_stop:
                         add_programme(root, ch_id, m_stop, day_end, "Amazon Prime Video - Serata Prime", "Cinema in prima serata e grandi eventi sportivi in esclusiva.")
                 else:
-                    # Giorno normale senza partita: blocchi standard puliti
+                    # Giorno normale senza evento sportivo: mantiene i blocchi EPG standard
                     slots = [
                         ("00:00", "06:00", "Amazon Prime Video - Contenuti On Demand", "Film, serie TV ed eventi in streaming esclusivo."),
                         ("06:00", "14:00", "Amazon Prime Video - Serie e Cinema", "Panoramica delle produzioni originali e cataloghi in streaming."),
@@ -474,13 +514,13 @@ def generate_epg():
                     for start_h, stop_h, title, desc in slots:
                         start_dt = datetime.strptime(f"{date_str} {start_h}", "%Y-%m-%d %H:%M")
                         stop_dt = datetime.strptime(f"{date_str} {stop_h}", "%Y-%m-%d %H:%M") if stop_h != "23:59" else base_date.replace(hour=23, minute=59, second=59)
-                        if stop_dt >= now:
-                            add_programme(root, ch_id, start_dt, stop_dt, title, desc)
+                        add_programme(root, ch_id, start_dt, stop_dt, title, desc)
 
     # Salvataggio file XML finale
     tree = ET.ElementTree(root)
     tree.write("epg.xml", encoding="utf-8", xml_declaration=True)
     print("File epg.xml generato con successo!")
+
 
 if __name__ == "__main__":
     generate_epg()
