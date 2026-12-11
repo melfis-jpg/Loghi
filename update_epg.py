@@ -1,4 +1,5 @@
 import os
+import re
 import gzip
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -18,6 +19,17 @@ EPG_SOURCES = [
     "https://www.epgitalia.tv/guide2",
     "https://epgshare01.online/epgshare01/epg_ripper_RAKUTEN1.xml.gz",
 ]
+
+
+def normalize_name(text):
+    """Normalizza un nome o ID canale per abbinamenti automatici."""
+    if not text:
+        return ""
+    text = text.lower().strip()
+    text = re.sub(r"\.(it|uk|ch|de|fr|es|us)$", "", text)
+    text = re.sub(r"\b(hd|fhd|uhd|4k|sd|plus|\+|it|ita)\b", "", text)
+    text = re.sub(r"[^a-z0-9]+", "", text)
+    return text
 
 
 def download_and_parse_xml(url, timeout=30):
@@ -53,8 +65,14 @@ def generate_epg():
     root = ET.Element("tv", attrib={"generator-info-name": "Ultimate-Hybrid-EPG"})
     now = datetime.now()
     seen_channels = set()
+    # Mappa nome normalizzato -> primo ID canonico assegnato
+    norm_to_canonical_id = {}
+    # Mappa qualsiasi ID sorgente (lowercase) -> ID canonico
+    source_id_to_canonical = {}
+    # Traccia gli ID/nomi normalizzati che hanno già ricevuto programmi dalle sorgenti esterne
+    external_prog_channels = set()
 
-    # 1 e 2. Caricamento ed estrazione DAZN, Sky Sport 1 e Sky Sports Football da tutte le sorgenti
+    # 1 e 2. Caricamento automatico di TUTTI i canali e programmi da tutte le sorgenti
     for url in EPG_SOURCES:
         source = download_and_parse_xml(url)
         if source is None:
@@ -62,28 +80,73 @@ def generate_epg():
 
         try:
             for channel in source.findall("channel"):
-                raw_ch_id = channel.get("id") or ""
-                ch_id = raw_ch_id.lower()
-                ch_name = "".join(channel.itertext()).lower()
-                if (
-                    "dazn" in ch_id
-                    or "skysportuno" in ch_id
-                    or "sky sport uno" in ch_name
-                    or "skysportsfootball" in ch_id
-                    or "football" in ch_id
-                ):
-                    if ch_id and ch_id not in seen_channels:
-                        seen_channels.add(ch_id)
-                        root.append(channel)
+                raw_ch_id = (channel.get("id") or "").strip()
+                display_names = [
+                    (dn.text or "").strip()
+                    for dn in channel.findall("display-name")
+                    if (dn.text or "").strip()
+                ]
+                fallback_label = display_names[0] if display_names else raw_ch_id
+                norm_key = normalize_name(fallback_label) or normalize_name(raw_ch_id)
+
+                if not raw_ch_id and not norm_key:
+                    continue
+
+                # Determina l'ID canonico del canale
+                if norm_key and norm_key in norm_to_canonical_id:
+                    canonical_id = norm_to_canonical_id[norm_key]
+                else:
+                    canonical_id = raw_ch_id if raw_ch_id else f"auto_{norm_key}.it"
+                    if norm_key:
+                        norm_to_canonical_id[norm_key] = canonical_id
+
+                if raw_ch_id:
+                    source_id_to_canonical[raw_ch_id.lower()] = canonical_id
+
+                # Registra anche eventuali varianti del nome normalizzato verso lo stesso ID canonico
+                for dn in display_names:
+                    dn_norm = normalize_name(dn)
+                    if dn_norm and dn_norm not in norm_to_canonical_id:
+                        norm_to_canonical_id[dn_norm] = canonical_id
+
+                if canonical_id.lower() not in seen_channels:
+                    seen_channels.add(canonical_id.lower())
+                    ch_copy = ET.Element("channel", attrib={"id": canonical_id})
+                    if display_names:
+                        for dn_text in display_names:
+                            dn_elem = ET.SubElement(ch_copy, "display-name")
+                            dn_elem.text = dn_text
+                    else:
+                        dn_elem = ET.SubElement(ch_copy, "display-name")
+                        dn_elem.text = canonical_id
+                    root.append(ch_copy)
 
             for programme in source.findall("programme"):
-                ch_ref = (programme.get("channel") or "").lower()
-                if (
-                    "dazn" in ch_ref
-                    or "skysportuno" in ch_ref
-                    or "skysportsfootball" in ch_ref
-                ):
-                    root.append(programme)
+                raw_ref = (programme.get("channel") or "").strip()
+                if not raw_ref:
+                    continue
+                canonical_ref = source_id_to_canonical.get(
+                    raw_ref.lower(),
+                    norm_to_canonical_id.get(normalize_name(raw_ref), raw_ref)
+                )
+                external_prog_channels.add(canonical_ref.lower())
+                norm_ref = normalize_name(canonical_ref)
+                if norm_ref:
+                    external_prog_channels.add(norm_ref)
+
+                prog_copy = ET.Element("programme", attrib={
+                    k: v for k, v in programme.attrib.items() if k != "channel"
+                })
+                prog_copy.attrib["channel"] = canonical_ref
+                for child in programme:
+                    child_copy = ET.Element(child.tag, attrib=child.attrib)
+                    child_copy.text = child.text
+                    for sub in child:
+                        sub_copy = ET.SubElement(sub.tag, attrib=sub.attrib)
+                        sub_copy.text = sub.text
+                        prog_copy.append(sub_copy)
+                    prog_copy.append(child_copy)
+                root.append(prog_copy)
         except Exception as e:
             print(f"Errore filtraggio sorgente {url}: {e}")
 
@@ -277,13 +340,22 @@ def generate_epg():
             display_name.text = data["name"]
 
         # Aggiunta programmi ciclici per i canali standard (Man-Ga, Top Calcio, Canale 21)
+        # solo se non sono già presenti programmi dalle sorgenti esterne
         if "shows" in data:
-            for day in range(-1, 4):
-                for i, (title, desc) in enumerate(data["shows"]):
-                    start_time = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=day, hours=i*6)
-                    stop_time = start_time + timedelta(hours=6)
-                    if stop_time > now:
-                        add_programme(root, ch_id, start_time, stop_time, title, desc)
+            mapped_id = norm_to_canonical_id.get(normalize_name(data["name"]), ch_id).lower()
+            has_external = (
+                ch_id.lower() in external_prog_channels
+                or mapped_id in external_prog_channels
+                or normalize_name(ch_id) in external_prog_channels
+                or normalize_name(data["name"]) in external_prog_channels
+            )
+            if not has_external:
+                for day in range(-1, 4):
+                    for i, (title, desc) in enumerate(data["shows"]):
+                        start_time = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=day, hours=i*6)
+                        stop_time = start_time + timedelta(hours=6)
+                        if stop_time > now:
+                            add_programme(root, ch_id, start_time, stop_time, title, desc)
 
         # Gestione Sky Primafila (Vetrina, da 1 a 18 e 4K) con blocchi giornalieri continui
         if "movie" in data:
