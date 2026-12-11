@@ -54,20 +54,6 @@ def normalize_name(text):
     return text
 
 
-def build_dot_variant(ch_id):
-    """Genera una variante alternativa con/senza punto prima del suffisso paese (es. Canale5.it <-> Canale.5.it)."""
-    if not ch_id or "." not in ch_id:
-        return None
-    parts = ch_id.rsplit(".", 1)
-    base, tld = parts[0], parts[1]
-    if "." in base:
-        return f"{base.replace('.', '')}.{tld}"
-    dotted = re.sub(r"([a-zA-Z]+)([0-9]+)", r"\1.\2", base)
-    if dotted != base:
-        return f"{dotted}.{tld}"
-    return None
-
-
 def download_and_parse_xml(url, timeout=30):
     """Scarica e fa il parsing di un XML remoto (supporta sia .gz sia .xml plain)."""
     try:
@@ -146,10 +132,9 @@ def generate_epg():
     seen_channels = set()
     norm_to_canonical_id = {}
     source_id_to_canonical = {}
-    canonical_to_variant = {}
     external_prog_counts = {}
 
-    # 1 e 2. Caricamento automatico di TUTTI i canali e programmi da tutte le sorgenti
+    # 1 e 2. Caricamento automatico di canali e programmi da tutte le sorgenti attive
     for url in EPG_SOURCES:
         source = download_and_parse_xml(url)
         if source is None:
@@ -178,10 +163,6 @@ def generate_epg():
 
                 if raw_ch_id:
                     source_id_to_canonical[raw_ch_id.lower()] = canonical_id
-                    variant_id = build_dot_variant(raw_ch_id)
-                    if variant_id and variant_id.lower() != raw_ch_id.lower():
-                        source_id_to_canonical[variant_id.lower()] = canonical_id
-                        canonical_to_variant[canonical_id] = variant_id
 
                 for dn in display_names:
                     dn_norm = normalize_name(dn)
@@ -193,7 +174,7 @@ def generate_epg():
                     ch_copy = safe_subelement(root, "channel", attrib={"id": canonical_id})
                     if ch_copy is not None:
                         if display_names:
-                            for dn_text in display_names:
+                            for dn_text in display_names[:2]:
                                 dn_elem = safe_subelement(ch_copy, "display-name")
                                 if dn_elem is not None:
                                     dn_elem.text = dn_text
@@ -201,15 +182,6 @@ def generate_epg():
                             dn_elem = safe_subelement(ch_copy, "display-name")
                             if dn_elem is not None:
                                 dn_elem.text = canonical_id
-
-                variant_id = canonical_to_variant.get(canonical_id)
-                if variant_id and variant_id.lower() not in seen_channels:
-                    seen_channels.add(variant_id.lower())
-                    var_copy = safe_subelement(root, "channel", attrib={"id": variant_id})
-                    if var_copy is not None:
-                        dn_var = safe_subelement(var_copy, "display-name")
-                        if dn_var is not None:
-                            dn_var.text = display_names[0] if display_names else variant_id
 
             for programme in source.findall("programme"):
                 raw_ref = (programme.get("channel") or "").strip()
@@ -227,17 +199,6 @@ def generate_epg():
                         external_prog_counts[key] = external_prog_counts.get(key, 0) + 1
 
                 root.append(clone_programme_for_channel(programme, canonical_ref))
-
-                variant_id = canonical_to_variant.get(canonical_ref) or build_dot_variant(canonical_ref)
-                if variant_id and variant_id.lower() != canonical_ref.lower():
-                    if variant_id.lower() not in seen_channels:
-                        seen_channels.add(variant_id.lower())
-                        var_ch = safe_subelement(root, "channel", attrib={"id": variant_id})
-                        if var_ch is not None:
-                            dn_v = safe_subelement(var_ch, "display-name")
-                            if dn_v is not None:
-                                dn_v.text = variant_id
-                    root.append(clone_programme_for_channel(programme, variant_id))
         except Exception as e:
             print(f"Errore filtraggio sorgente {url}: {e}")
 
@@ -577,15 +538,9 @@ def generate_epg():
                         )
                         add_programme(root, ch_id, start_dt, stop_dt, title, desc)
 
-    # Salvataggio compresso in epg.xml.gz per rispettare il limite di 100 MB di GitHub
-    xml_bytes = ET.tostring(root, encoding="utf-8", xml_declaration=True)
-    with gzip.open("epg.xml.gz", "wb", compresslevel=6) as f_out:
-        f_out.write(xml_bytes)
-
-    if os.path.exists("epg.xml"):
-        os.remove("epg.xml")
-
-    print("File epg.xml.gz generato con successo!")
+    tree = ET.ElementTree(root)
+    tree.write("epg.xml", encoding="utf-8", xml_declaration=True)
+    print("File epg.xml generato con successo!")
 
 
 if __name__ == "__main__":
