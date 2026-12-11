@@ -3,9 +3,9 @@ import re
 import gzip
 import urllib.request
 import xml.etree.ElementTree as ET
-from xml.sax.saxutils import escape
 from datetime import datetime, timedelta
 
+# Sorgenti EPG attive (rimossa italy8.xml.gz per 404 Not Found)
 EPG_SOURCES = [
     "https://www.open-epg.com/files/unitedkingdom.xml.gz",
     "https://iptv-epg.org/files/epg-it.xml.gz",
@@ -27,17 +27,18 @@ MAX_FILE_SIZE_MB = 85.0
 
 
 def normalize_name(text):
+    """Normalizza un nome o ID canale per abbinamenti automatici."""
     if not text:
         return ""
     text = str(text).lower().strip()
     text = re.sub(r"\.(it|uk|ch|de|fr|es|us)$", "", text)
-    text = re.sub(r"[\._\-]+", " ", text)
-    text = re.sub(r"\b(hd|fhd|uhd|4k|sd|plus|it|ita)\b", "", text)
+    text = re.sub(r"\b(hd|fhd|uhd|4k|sd|plus|\+|it|ita)\b", "", text)
     text = re.sub(r"[^a-z0-9]+", "", text)
     return text
 
 
 def parse_xmltv_date(date_str):
+    """Converte una data XMLTV in datetime naive per filtrare la finestra utile."""
     if not date_str:
         return None
     m = re.match(r"^(\d{14})", str(date_str).strip())
@@ -50,6 +51,7 @@ def parse_xmltv_date(date_str):
 
 
 def is_programme_in_window(programme, min_dt, max_dt):
+    """Restituisce True se il programma cade nella finestra temporale impostata."""
     start_dt = parse_xmltv_date(programme.get("start"))
     stop_dt = parse_xmltv_date(programme.get("stop"))
     if start_dt is None and stop_dt is None:
@@ -60,6 +62,7 @@ def is_programme_in_window(programme, min_dt, max_dt):
 
 
 def download_and_parse_xml(url, timeout=30):
+    """Scarica e fa il parsing di un XML remoto (supporta sia .gz sia .xml plain)."""
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=timeout) as response:
@@ -80,88 +83,57 @@ def download_and_parse_xml(url, timeout=30):
         return None
 
 
-def xml_esc(val):
-    if val is None:
-        return ""
-    return escape(str(val), {'"': "&quot;", "'": "&apos;"})
+def add_programme(root, ch_id, start_dt, stop_dt, title, desc):
+    """Aggiunge un tag <programme> formattato correttamente."""
+    prog = ET.SubElement(
+        root,
+        "programme",
+        attrib={
+            "start": start_dt.strftime("%Y%m%d%H%M%S +0100"),
+            "stop": stop_dt.strftime("%Y%m%d%H%M%S +0100"),
+            "channel": ch_id,
+        },
+    )
+    ET.SubElement(prog, "title", attrib={"lang": "it"}).text = title
+    ET.SubElement(prog, "desc", attrib={"lang": "it"}).text = desc
 
 
-def programme_to_xml(programme, target_ch_id):
-    attrs = [f'channel="{xml_esc(target_ch_id)}"']
-    for k, v in programme.attrib.items():
-        if k != "channel" and v is not None:
-            attrs.append(f'{xml_esc(k)}="{xml_esc(v)}"')
+def clone_programme(programme, target_ch_id):
+    """Clona in modo sicuro un <programme> assegnandolo a target_ch_id."""
+    prog_attrib = {
+        k: v for k, v in programme.attrib.items() if k != "channel" and v is not None
+    }
+    prog_attrib["channel"] = target_ch_id
+    prog_copy = ET.Element("programme", attrib=prog_attrib)
 
-    parts = [f'<programme {" ".join(attrs)}>']
     for child in programme:
         if not isinstance(child.tag, str) or not child.tag.strip():
             continue
-        c_tag = child.tag.strip()
-        c_attrs = "".join(
-            f' {xml_esc(k)}="{xml_esc(v)}"'
-            for k, v in child.attrib.items()
-            if isinstance(k, str) and v is not None
-        )
-        c_text = xml_esc(child.text) if child.text else ""
-        if len(child) == 0:
-            parts.append(f"<{xml_esc(c_tag)}{c_attrs}>{c_text}</{xml_esc(c_tag)}>")
-        else:
-            inner = [f"<{xml_esc(c_tag)}{c_attrs}>{c_text}"]
-            for sub in child:
-                if not isinstance(sub.tag, str) or not sub.tag.strip():
-                    continue
-                s_tag = sub.tag.strip()
-                s_attrs = "".join(
-                    f' {xml_esc(k)}="{xml_esc(v)}"'
-                    for k, v in sub.attrib.items()
-                    if isinstance(k, str) and v is not None
-                )
-                s_text = xml_esc(sub.text) if sub.text else ""
-                inner.append(f"<{xml_esc(s_tag)}{s_attrs}>{s_text}</{xml_esc(s_tag)}>")
-            inner.append(f"</{xml_esc(c_tag)}>")
-            parts.append("".join(inner))
-    parts.append("</programme>\n")
-    return "".join(parts)
+        c_attrib = {k: v for k, v in child.attrib.items() if isinstance(k, str) and v is not None}
+        child_copy = ET.SubElement(prog_copy, child.tag.strip(), attrib=c_attrib)
+        child_copy.text = child.text
+        for sub in child:
+            if not isinstance(sub.tag, str) or not sub.tag.strip():
+                continue
+            s_attrib = {k: v for k, v in sub.attrib.items() if isinstance(k, str) and v is not None}
+            sub_copy = ET.SubElement(child_copy, sub.tag.strip(), attrib=s_attrib)
+            sub_copy.text = sub.text
 
-
-def make_fixed_programme_xml(ch_id, start_dt, stop_dt, title, desc):
-    s_str = start_dt.strftime("%Y%m%d%H%M%S +0100")
-    e_str = stop_dt.strftime("%Y%m%d%H%M%S +0100")
-    return (
-        f'<programme start="{xml_esc(s_str)}" stop="{xml_esc(e_str)}" channel="{xml_esc(ch_id)}">'
-        f'<title lang="it">{xml_esc(title)}</title>'
-        f'<desc lang="it">{xml_esc(desc)}</desc>'
-        f"</programme>\n"
-    )
+    return prog_copy
 
 
 def generate_epg():
+    root = ET.Element("tv", attrib={"generator-info-name": "Ultimate-Hybrid-EPG"})
     now = datetime.now()
     min_dt = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=KEEP_DAYS_BACK)
     max_dt = now.replace(hour=23, minute=59, second=59, microsecond=0) + timedelta(days=KEEP_DAYS_FORWARD)
 
     seen_channels = set()
-    channels_with_progs = set()
     norm_to_canonical_id = {}
     source_id_to_canonical = {}
-    external_prog_counts = {}
     per_channel_kept = {}
-    channel_xml_map = {}
-    ext_prog_xml_list = []
 
-    # Assicura la definizione esatta di SkySportsFootball.uk come da open-epg UK
-    sky_uk_id = "SkySportsFootball.uk"
-    sky_uk_key = sky_uk_id.lower()
-    seen_channels.add(sky_uk_key)
-    source_id_to_canonical[sky_uk_key] = sky_uk_id
-    norm_to_canonical_id[normalize_name(sky_uk_id)] = sky_uk_id
-    channel_xml_map[sky_uk_key] = (
-        '<channel id="SkySportsFootball.uk">\n'
-        "<display-name>Sky Sports Football.uk</display-name>\n"
-        '<icon src="https://images.open-epg.com/x469.png"/>\n'
-        "</channel>\n"
-    )
-
+    # 1 e 2. Caricamento automatico di canali e programmi dalle sorgenti attive
     for url in EPG_SOURCES:
         source = download_and_parse_xml(url)
         if source is None:
@@ -175,13 +147,6 @@ def generate_epg():
                     for dn in channel.findall("display-name")
                     if (dn.text or "").strip()
                 ]
-
-                # Mantieni intatto il canale SkySportsFootball.uk dalla sorgente UK
-                if raw_ch_id == sky_uk_id:
-                    channels_with_progs.add(sky_uk_key)
-                    source_id_to_canonical[sky_uk_key] = sky_uk_id
-                    continue
-
                 fallback_label = display_names[0] if display_names else raw_ch_id
                 norm_key = normalize_name(fallback_label) or normalize_name(raw_ch_id)
 
@@ -203,15 +168,16 @@ def generate_epg():
                     if dn_norm and dn_norm not in norm_to_canonical_id:
                         norm_to_canonical_id[dn_norm] = canonical_id
 
-                c_key = canonical_id.lower()
-                if c_key not in seen_channels:
-                    seen_channels.add(c_key)
-                    dn_text = display_names[0] if display_names else canonical_id
-                    channel_xml_map[c_key] = (
-                        f'<channel id="{xml_esc(canonical_id)}">'
-                        f"<display-name>{xml_esc(dn_text)}</display-name>"
-                        f"</channel>\n"
-                    )
+                if canonical_id.lower() not in seen_channels:
+                    seen_channels.add(canonical_id.lower())
+                    ch_copy = ET.SubElement(root, "channel", attrib={"id": canonical_id})
+                    if display_names:
+                        for dn_text in display_names[:2]:
+                            dn_elem = ET.SubElement(ch_copy, "display-name")
+                            dn_elem.text = dn_text
+                    else:
+                        dn_elem = ET.SubElement(ch_copy, "display-name")
+                        dn_elem.text = canonical_id
 
             for programme in source.findall("programme"):
                 if not is_programme_in_window(programme, min_dt, max_dt):
@@ -219,34 +185,20 @@ def generate_epg():
                 raw_ref = (programme.get("channel") or "").strip()
                 if not raw_ref:
                     continue
-
-                if raw_ref == sky_uk_id:
-                    channels_with_progs.add(sky_uk_key)
-                    ext_prog_xml_list.append(programme_to_xml(programme, sky_uk_id))
-                    continue
-
                 canonical_ref = source_id_to_canonical.get(
                     raw_ref.lower(),
                     norm_to_canonical_id.get(normalize_name(raw_ref), raw_ref),
                 )
-                norm_ref = normalize_name(canonical_ref)
-                norm_raw = normalize_name(raw_ref)
-
-                for key in (canonical_ref.lower(), raw_ref.lower(), norm_ref, norm_raw):
-                    if key:
-                        external_prog_counts[key] = external_prog_counts.get(key, 0) + 1
-
-                c_ref_key = canonical_ref.lower()
-                kept = per_channel_kept.get(c_ref_key, 0)
+                c_key = canonical_ref.lower()
+                kept = per_channel_kept.get(c_key, 0)
                 if kept >= MAX_PROGS_PER_CHANNEL:
                     continue
-                per_channel_kept[c_ref_key] = kept + 1
-                channels_with_progs.add(c_ref_key)
-                ext_prog_xml_list.append(programme_to_xml(programme, canonical_ref))
+                per_channel_kept[c_key] = kept + 1
+                root.append(clone_programme(programme, canonical_ref))
         except Exception as e:
             print(f"Errore filtraggio sorgente {url}: {e}")
 
-    # Canali fissi: Man-Ga, Top Calcio 24, Canale 21, Amazon Prime Video e Sky Primafila
+    # 3. CANALI SPECIALI, LOCALI E SKY PRIMAFILA (Vetrina + Da 1 a 18 + 4K)
     channels_data = {
         "man-ga.it": {
             "name": "Man-Ga",
@@ -279,6 +231,7 @@ def generate_epg():
             "name": "Eventi Calcio Amazon Prime",
             "is_prime": True,
         },
+        # --- CONFIGURAZIONE SKY PRIMAFILA (Vetrina + 1 a 18) ---
         "Primafila.it": {
             "name": "Vetrina Sky Primafila",
             "movie": "Vetrina Sky Primafila - Lista film in primo piano",
@@ -374,6 +327,7 @@ def generate_epg():
             "movie": "TROLL 2 2025",
             "desc": "Sky Primafila 18 - Film in programmazione continuativa.",
         },
+        # --- CONFIGURAZIONE SKY PRIMAFILA 4K ---
         "Primafila-4k.it": {
             "name": "Vetrina Sky Primafila 4k",
             "movie": "Vetrina Sky Primafila - Lista film in primo piano",
@@ -426,30 +380,25 @@ def generate_epg():
         },
     }
 
-    fixed_prog_xml = []
-
     for ch_id, data in channels_data.items():
-        c_key = ch_id.lower()
-        if c_key not in seen_channels:
-            seen_channels.add(c_key)
-            channel_xml_map[c_key] = (
-                f'<channel id="{xml_esc(ch_id)}">'
-                f'<display-name lang="it">{xml_esc(data["name"])}</display-name>'
-                f"</channel>\n"
-            )
-        channels_with_progs.add(c_key)
+        if ch_id.lower() not in seen_channels:
+            seen_channels.add(ch_id.lower())
+            ch_elem = ET.SubElement(root, "channel", attrib={"id": ch_id})
+            display_name = ET.SubElement(ch_elem, "display-name", attrib={"lang": "it"})
+            display_name.text = data["name"]
 
         if "shows" in data:
-            for day in range(0, 3):
+            for day in range(-1, 4):
                 for i, (title, desc) in enumerate(data["shows"]):
                     start_time = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(
                         days=day, hours=i * 6
                     )
                     stop_time = start_time + timedelta(hours=6)
-                    fixed_prog_xml.append(make_fixed_programme_xml(ch_id, start_time, stop_time, title, desc))
+                    if stop_time > now:
+                        add_programme(root, ch_id, start_time, stop_time, title, desc)
 
         if "movie" in data:
-            for day in range(0, 3):
+            for day in range(-1, 5):
                 base_date = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=day)
                 slots = [
                     ("00:00", "06:00", data["movie"], data["desc"]),
@@ -464,7 +413,8 @@ def generate_epg():
                         if stop_h != "23:59"
                         else base_date.replace(hour=23, minute=59, second=59)
                     )
-                    fixed_prog_xml.append(make_fixed_programme_xml(ch_id, start_dt, stop_dt, title, desc))
+                    if stop_dt >= now:
+                        add_programme(root, ch_id, start_dt, stop_dt, title, desc)
 
         if data.get("is_prime"):
             prime_matches = [
@@ -476,9 +426,10 @@ def generate_epg():
             for match in prime_matches:
                 match_start = datetime.strptime(f"{match['date']} {match['time']}", "%Y-%m-%d %H:%M")
                 match_stop = match_start + timedelta(hours=2, minutes=30)
-                matches_by_date[match["date"]] = (match_start, match_stop, match["title"], match["desc"])
+                if match_stop >= now:
+                    matches_by_date[match["date"]] = (match_start, match_stop, match["title"], match["desc"])
 
-            for day in range(0, 5):
+            for day in range(-1, 32):
                 base_date = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=day)
                 date_str = base_date.strftime("%Y-%m-%d")
 
@@ -489,15 +440,46 @@ def generate_epg():
                     morning_end = base_date.replace(hour=14, minute=0, second=0)
 
                     if m_start > morning_end:
-                        fixed_prog_xml.append(make_fixed_programme_xml(ch_id, day_start, morning_end, "Amazon Prime Video - Serie e Cinema", "Panoramica delle produzioni originali e cataloghi in streaming."))
-                        fixed_prog_xml.append(make_fixed_programme_xml(ch_id, morning_end, m_start, "Amazon Prime Video - Intrattenimento", "Show, film e programmi in onda sulla piattaforma."))
-                    elif m_start > day_start:
-                        fixed_prog_xml.append(make_fixed_programme_xml(ch_id, day_start, m_start, "Amazon Prime Video - Programmazione Prime", "Film, serie TV ed eventi in streaming esclusivo."))
+                        if morning_end > now:
+                            add_programme(
+                                root,
+                                ch_id,
+                                day_start,
+                                morning_end,
+                                "Amazon Prime Video - Serie e Cinema",
+                                "Panoramica delle produzioni originali e cataloghi in streaming.",
+                            )
+                        if m_start > now:
+                            add_programme(
+                                root,
+                                ch_id,
+                                max(morning_end, day_start),
+                                m_start,
+                                "Amazon Prime Video - Intrattenimento",
+                                "Show, film e programmi in onda sulla piattaforma.",
+                            )
+                    elif m_start > day_start and m_start > now:
+                        add_programme(
+                            root,
+                            ch_id,
+                            day_start,
+                            m_start,
+                            "Amazon Prime Video - Programmazione Prime",
+                            "Film, serie TV ed eventi in streaming esclusivo.",
+                        )
 
-                    fixed_prog_xml.append(make_fixed_programme_xml(ch_id, m_start, m_stop, m_title, m_desc))
+                    if m_stop >= now:
+                        add_programme(root, ch_id, m_start, m_stop, m_title, m_desc)
 
-                    if day_end > m_stop:
-                        fixed_prog_xml.append(make_fixed_programme_xml(ch_id, m_stop, day_end, "Amazon Prime Video - Serata Prime", "Cinema in prima serata e grandi eventi sportivi in esclusiva."))
+                    if day_end > m_stop and day_end > now:
+                        add_programme(
+                            root,
+                            ch_id,
+                            m_stop,
+                            day_end,
+                            "Amazon Prime Video - Serata Prime",
+                            "Cinema in prima serata e grandi eventi sportivi in esclusiva.",
+                        )
                 else:
                     slots = [
                         ("00:00", "06:00", "Amazon Prime Video - Contenuti On Demand", "Film, serie TV ed eventi in streaming esclusivo."),
@@ -512,30 +494,18 @@ def generate_epg():
                             if stop_h != "23:59"
                             else base_date.replace(hour=23, minute=59, second=59)
                         )
-                        fixed_prog_xml.append(make_fixed_programme_xml(ch_id, start_dt, stop_dt, title, desc))
+                        if stop_dt >= now:
+                            add_programme(root, ch_id, start_dt, stop_dt, title, desc)
 
-    ordered_progs = fixed_prog_xml + ext_prog_xml_list
+    # Trim dei programmi in coda solo se necessario per restare sotto i 100 MB di GitHub
+    max_bytes = int(MAX_FILE_SIZE_MB * 1024 * 1024)
+    all_progs = root.findall("programme")
+    while len(ET.tostring(root, encoding="utf-8")) > max_bytes and len(all_progs) > 100:
+        last_prog = all_progs.pop()
+        root.remove(last_prog)
 
-    with open("epg.xml", "w", encoding="utf-8") as f:
-        f.write('<?xml version="1.0" encoding="utf-8"?>\n')
-        f.write('<tv generator-info-name="Ultimate-Hybrid-EPG">\n')
-        for c_key, ch_xml in channel_xml_map.items():
-            if c_key in channels_with_progs:
-                f.write(ch_xml)
-
-        written_bytes = f.tell()
-        max_bytes = int(MAX_FILE_SIZE_MB * 1024 * 1024)
-        closing_tag = "</tv>\n"
-
-        for p_xml in ordered_progs:
-            p_bytes = len(p_xml.encode("utf-8"))
-            if written_bytes + p_bytes + len(closing_tag.encode("utf-8")) > max_bytes:
-                break
-            f.write(p_xml)
-            written_bytes += p_bytes
-
-        f.write(closing_tag)
-
+    tree = ET.ElementTree(root)
+    tree.write("epg.xml", encoding="utf-8", xml_declaration=True)
     size_mb = os.path.getsize("epg.xml") / (1024 * 1024)
     print(f"File epg.xml generato con successo! Dimensione: {size_mb:.2f} MB")
 
