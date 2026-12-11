@@ -6,7 +6,6 @@ import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 from datetime import datetime, timedelta
 
-# Lista unificata delle sorgenti EPG attive (rimossa italy8.xml.gz per 404 Not Found)
 EPG_SOURCES = [
     "https://www.open-epg.com/files/unitedkingdom.xml.gz",
     "https://iptv-epg.org/files/epg-it.xml.gz",
@@ -21,24 +20,13 @@ EPG_SOURCES = [
     "https://epgshare01.online/epgshare01/epg_ripper_RAKUTEN1.xml.gz",
 ]
 
-# Alias mirati per garantire l'aggancio ai canali fissi richiesti
-TARGET_CHANNEL_ALIASES = {
-    "SkySportFootball.uk": ["skysportsfootball", "skysportfootball", "skyfootballuk"],
-    "man-ga.it": ["manga"],
-    "TopCalcio24.it": ["topcalcio24", "topcalcio24hd"],
-    "Canale21.it": ["canale21"],
-    "AmazonPrimeVideo.it": ["amazonprimevideo", "primevideo"],
-}
-
-# Parametri per contenere la dimensione di epg.xml ben sotto i 100 MB
 KEEP_DAYS_BACK = 0
 KEEP_DAYS_FORWARD = 2
 MAX_PROGS_PER_CHANNEL = 35
-MAX_FILE_SIZE_MB = 95.0
+MAX_FILE_SIZE_MB = 85.0
 
 
 def normalize_name(text):
-    """Normalizza un nome o ID canale (gestendo formati tipo Canale.5.it e Canale5.it)."""
     if not text:
         return ""
     text = str(text).lower().strip()
@@ -50,7 +38,6 @@ def normalize_name(text):
 
 
 def parse_xmltv_date(date_str):
-    """Converte una data XMLTV (es. '20261211213000 +0100') in datetime naive."""
     if not date_str:
         return None
     m = re.match(r"^(\d{14})", str(date_str).strip())
@@ -63,7 +50,6 @@ def parse_xmltv_date(date_str):
 
 
 def is_programme_in_window(programme, min_dt, max_dt):
-    """Restituisce True se il programma cade nella finestra utile."""
     start_dt = parse_xmltv_date(programme.get("start"))
     stop_dt = parse_xmltv_date(programme.get("stop"))
     if start_dt is None and stop_dt is None:
@@ -74,7 +60,6 @@ def is_programme_in_window(programme, min_dt, max_dt):
 
 
 def download_and_parse_xml(url, timeout=30):
-    """Scarica e fa il parsing di un XML remoto (supporta sia .gz sia .xml plain)."""
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=timeout) as response:
@@ -96,14 +81,12 @@ def download_and_parse_xml(url, timeout=30):
 
 
 def xml_esc(val):
-    """Escape sicuro per testo e attributi XML."""
     if val is None:
         return ""
-    return escape(str(val), {"\"": "&quot;", "'": "&apos;"})
+    return escape(str(val), {'"': "&quot;", "'": "&apos;"})
 
 
 def programme_to_xml(programme, target_ch_id):
-    """Serializza in stringa un tag <programme> assegnandolo a target_ch_id."""
     attrs = [f'channel="{xml_esc(target_ch_id)}"']
     for k, v in programme.attrib.items():
         if k != "channel" and v is not None:
@@ -142,7 +125,6 @@ def programme_to_xml(programme, target_ch_id):
 
 
 def make_fixed_programme_xml(ch_id, start_dt, stop_dt, title, desc):
-    """Crea la stringa XML di un programma fisso."""
     s_str = start_dt.strftime("%Y%m%d%H%M%S +0100")
     e_str = stop_dt.strftime("%Y%m%d%H%M%S +0100")
     return (
@@ -165,9 +147,21 @@ def generate_epg():
     external_prog_counts = {}
     per_channel_kept = {}
     channel_xml_map = {}
-    prog_xml_list = []
+    ext_prog_xml_list = []
 
-    # 1 e 2. Caricamento automatico di canali e programmi nella finestra utile
+    # Assicura la definizione esatta di SkySportsFootball.uk come da open-epg UK
+    sky_uk_id = "SkySportsFootball.uk"
+    sky_uk_key = sky_uk_id.lower()
+    seen_channels.add(sky_uk_key)
+    source_id_to_canonical[sky_uk_key] = sky_uk_id
+    norm_to_canonical_id[normalize_name(sky_uk_id)] = sky_uk_id
+    channel_xml_map[sky_uk_key] = (
+        '<channel id="SkySportsFootball.uk">\n'
+        "<display-name>Sky Sports Football.uk</display-name>\n"
+        '<icon src="https://images.open-epg.com/x469.png"/>\n'
+        "</channel>\n"
+    )
+
     for url in EPG_SOURCES:
         source = download_and_parse_xml(url)
         if source is None:
@@ -181,6 +175,13 @@ def generate_epg():
                     for dn in channel.findall("display-name")
                     if (dn.text or "").strip()
                 ]
+
+                # Mantieni intatto il canale SkySportsFootball.uk dalla sorgente UK
+                if raw_ch_id == sky_uk_id:
+                    channels_with_progs.add(sky_uk_key)
+                    source_id_to_canonical[sky_uk_key] = sky_uk_id
+                    continue
+
                 fallback_label = display_names[0] if display_names else raw_ch_id
                 norm_key = normalize_name(fallback_label) or normalize_name(raw_ch_id)
 
@@ -218,6 +219,12 @@ def generate_epg():
                 raw_ref = (programme.get("channel") or "").strip()
                 if not raw_ref:
                     continue
+
+                if raw_ref == sky_uk_id:
+                    channels_with_progs.add(sky_uk_key)
+                    ext_prog_xml_list.append(programme_to_xml(programme, sky_uk_id))
+                    continue
+
                 canonical_ref = source_id_to_canonical.get(
                     raw_ref.lower(),
                     norm_to_canonical_id.get(normalize_name(raw_ref), raw_ref),
@@ -235,50 +242,11 @@ def generate_epg():
                     continue
                 per_channel_kept[c_ref_key] = kept + 1
                 channels_with_progs.add(c_ref_key)
-                prog_xml_list.append(programme_to_xml(programme, canonical_ref))
+                ext_prog_xml_list.append(programme_to_xml(programme, canonical_ref))
         except Exception as e:
             print(f"Errore filtraggio sorgente {url}: {e}")
 
-    # Riassocia eventuali programmi trovati nelle guide esterne verso gli ID fissi target (es. SkySportFootball.uk)
-    for target_id, alias_norms in TARGET_CHANNEL_ALIASES.items():
-        if target_id != "SkySportFootball.uk":
-            continue
-        alias_set = set(alias_norms) | {normalize_name(target_id)}
-        matched_count = 0
-        for p_xml in list(prog_xml_list):
-            m_ch = re.search(r'channel="([^"]+)"', p_xml)
-            if not m_ch:
-                continue
-            p_ch = m_ch.group(1)
-            if p_ch.lower() == target_id.lower():
-                continue
-            p_norm = normalize_name(p_ch)
-            is_match = (
-                p_norm in alias_set
-                or any(a in p_norm for a in alias_set if len(a) >= 6)
-                or ("skysport" in p_norm and "football" in p_norm)
-            )
-            if is_match:
-                prog_xml_list.append(re.sub(r'channel="[^"]+"', f'channel="{xml_esc(target_id)}"', p_xml, count=1))
-                matched_count += 1
-                if matched_count >= MAX_PROGS_PER_CHANNEL:
-                    break
-
-        if matched_count > 0:
-            t_key = target_id.lower()
-            if t_key not in seen_channels:
-                seen_channels.add(t_key)
-                channel_xml_map[t_key] = (
-                    f'<channel id="{xml_esc(target_id)}">'
-                    f"<display-name>{xml_esc(target_id)}</display-name>"
-                    f"</channel>\n"
-                )
-            channels_with_progs.add(t_key)
-            for k in (t_key, normalize_name(target_id)):
-                if k:
-                    external_prog_counts[k] = external_prog_counts.get(k, 0) + matched_count
-
-    # 3. CANALI SPECIALI, LOCALI E SKY PRIMAFILA (Vetrina + Da 1 a 18 + 4K)
+    # Canali fissi: Man-Ga, Top Calcio 24, Canale 21, Amazon Prime Video e Sky Primafila
     channels_data = {
         "man-ga.it": {
             "name": "Man-Ga",
@@ -472,21 +440,13 @@ def generate_epg():
         channels_with_progs.add(c_key)
 
         if "shows" in data:
-            mapped_id = norm_to_canonical_id.get(normalize_name(data["name"]), ch_id).lower()
-            ext_count = max(
-                external_prog_counts.get(c_key, 0),
-                external_prog_counts.get(mapped_id, 0),
-                external_prog_counts.get(normalize_name(ch_id), 0),
-                external_prog_counts.get(normalize_name(data["name"]), 0),
-            )
-            if ext_count < 4:
-                for day in range(0, 3):
-                    for i, (title, desc) in enumerate(data["shows"]):
-                        start_time = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(
-                            days=day, hours=i * 6
-                        )
-                        stop_time = start_time + timedelta(hours=6)
-                        fixed_prog_xml.append(make_fixed_programme_xml(ch_id, start_time, stop_time, title, desc))
+            for day in range(0, 3):
+                for i, (title, desc) in enumerate(data["shows"]):
+                    start_time = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(
+                        days=day, hours=i * 6
+                    )
+                    stop_time = start_time + timedelta(hours=6)
+                    fixed_prog_xml.append(make_fixed_programme_xml(ch_id, start_time, stop_time, title, desc))
 
         if "movie" in data:
             for day in range(0, 3):
@@ -554,9 +514,8 @@ def generate_epg():
                         )
                         fixed_prog_xml.append(make_fixed_programme_xml(ch_id, start_dt, stop_dt, title, desc))
 
-    all_progs = prog_xml_list + fixed_prog_xml
+    ordered_progs = fixed_prog_xml + ext_prog_xml_list
 
-    # Scrittura su epg.xml rispettando la soglia di sicurezza sotto i 100 MB di GitHub
     with open("epg.xml", "w", encoding="utf-8") as f:
         f.write('<?xml version="1.0" encoding="utf-8"?>\n')
         f.write('<tv generator-info-name="Ultimate-Hybrid-EPG">\n')
@@ -568,7 +527,7 @@ def generate_epg():
         max_bytes = int(MAX_FILE_SIZE_MB * 1024 * 1024)
         closing_tag = "</tv>\n"
 
-        for p_xml in all_progs:
+        for p_xml in ordered_progs:
             p_bytes = len(p_xml.encode("utf-8"))
             if written_bytes + p_bytes + len(closing_tag.encode("utf-8")) > max_bytes:
                 break
