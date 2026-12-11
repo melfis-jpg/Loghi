@@ -29,6 +29,10 @@ TARGET_CHANNEL_ALIASES = {
     "AmazonPrimeVideo.it": ["amazonprimevideo", "primevideo"],
 }
 
+# Finestra temporale per contenere la dimensione di epg.xml sotto i 100 MB
+KEEP_DAYS_BACK = 1
+KEEP_DAYS_FORWARD = 3
+
 
 def safe_subelement(parent, tag, attrib=None):
     """Crea un SubElement solo se tag è una stringa valida, evitando TypeError."""
@@ -52,6 +56,30 @@ def normalize_name(text):
     text = re.sub(r"\b(hd|fhd|uhd|4k|sd|plus|it|ita)\b", "", text)
     text = re.sub(r"[^a-z0-9]+", "", text)
     return text
+
+
+def parse_xmltv_date(date_str):
+    """Converte una data XMLTV (es. '20261211213000 +0100') in datetime naive per confronto rapido."""
+    if not date_str:
+        return None
+    m = re.match(r"^(\d{14})", str(date_str).strip())
+    if not m:
+        return None
+    try:
+        return datetime.strptime(m.group(1), "%Y%m%d%H%M%S")
+    except ValueError:
+        return None
+
+
+def is_programme_in_window(programme, min_dt, max_dt):
+    """Restituisce True se il programma cade nella finestra utile (o se la data non è leggibile)."""
+    start_dt = parse_xmltv_date(programme.get("start"))
+    stop_dt = parse_xmltv_date(programme.get("stop"))
+    if start_dt is None and stop_dt is None:
+        return True
+    effective_stop = stop_dt or start_dt
+    effective_start = start_dt or stop_dt
+    return effective_stop >= min_dt and effective_start <= max_dt
 
 
 def download_and_parse_xml(url, timeout=30):
@@ -129,12 +157,16 @@ def clone_programme_for_channel(programme, target_ch_id):
 def generate_epg():
     root = ET.Element("tv", attrib={"generator-info-name": "Ultimate-Hybrid-EPG"})
     now = datetime.now()
+    min_dt = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=KEEP_DAYS_BACK)
+    max_dt = now.replace(hour=23, minute=59, second=59, microsecond=0) + timedelta(days=KEEP_DAYS_FORWARD)
+
     seen_channels = set()
+    channels_with_progs = set()
     norm_to_canonical_id = {}
     source_id_to_canonical = {}
     external_prog_counts = {}
 
-    # 1 e 2. Caricamento automatico di canali e programmi da tutte le sorgenti attive
+    # 1 e 2. Caricamento automatico di canali e programmi nella finestra utile
     for url in EPG_SOURCES:
         source = download_and_parse_xml(url)
         if source is None:
@@ -174,16 +206,17 @@ def generate_epg():
                     ch_copy = safe_subelement(root, "channel", attrib={"id": canonical_id})
                     if ch_copy is not None:
                         if display_names:
-                            for dn_text in display_names[:2]:
-                                dn_elem = safe_subelement(ch_copy, "display-name")
-                                if dn_elem is not None:
-                                    dn_elem.text = dn_text
+                            dn_elem = safe_subelement(ch_copy, "display-name")
+                            if dn_elem is not None:
+                                dn_elem.text = display_names[0]
                         else:
                             dn_elem = safe_subelement(ch_copy, "display-name")
                             if dn_elem is not None:
                                 dn_elem.text = canonical_id
 
             for programme in source.findall("programme"):
+                if not is_programme_in_window(programme, min_dt, max_dt):
+                    continue
                 raw_ref = (programme.get("channel") or "").strip()
                 if not raw_ref:
                     continue
@@ -198,6 +231,7 @@ def generate_epg():
                     if key:
                         external_prog_counts[key] = external_prog_counts.get(key, 0) + 1
 
+                channels_with_progs.add(canonical_ref.lower())
                 root.append(clone_programme_for_channel(programme, canonical_ref))
         except Exception as e:
             print(f"Errore filtraggio sorgente {url}: {e}")
@@ -234,9 +268,16 @@ def generate_epg():
                         dn_t.text = target_id
             for mp in matched_progs:
                 root.append(clone_programme_for_channel(mp, target_id))
+            channels_with_progs.add(target_id.lower())
             for k in (target_id.lower(), normalize_name(target_id)):
                 if k:
                     external_prog_counts[k] = external_prog_counts.get(k, 0) + len(matched_progs)
+
+    # Rimuove i canali esterni privi di qualsiasi programma nella finestra temporale per alleggerire l'XML
+    for ch_elem in list(root.findall("channel")):
+        ch_id_val = (ch_elem.get("id") or "").strip().lower()
+        if ch_id_val and ch_id_val not in channels_with_progs:
+            root.remove(ch_elem)
 
     # 3. CANALI SPECIALI, LOCALI E SKY PRIMAFILA (Vetrina + Da 1 a 18 + 4K)
     channels_data = {
@@ -436,7 +477,7 @@ def generate_epg():
                 external_prog_counts.get(normalize_name(data["name"]), 0),
             )
             if ext_count < 4:
-                for day in range(-1, 5):
+                for day in range(-1, 4):
                     for i, (title, desc) in enumerate(data["shows"]):
                         start_time = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(
                             days=day, hours=i * 6
@@ -445,7 +486,7 @@ def generate_epg():
                         add_programme(root, ch_id, start_time, stop_time, title, desc)
 
         if "movie" in data:
-            for day in range(-1, 6):
+            for day in range(-1, 4):
                 base_date = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=day)
                 slots = [
                     ("00:00", "06:00", data["movie"], data["desc"]),
@@ -474,7 +515,7 @@ def generate_epg():
                 match_stop = match_start + timedelta(hours=2, minutes=30)
                 matches_by_date[match["date"]] = (match_start, match_stop, match["title"], match["desc"])
 
-            for day in range(-1, 32):
+            for day in range(-1, 7):
                 base_date = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=day)
                 date_str = base_date.strftime("%Y-%m-%d")
 
@@ -540,7 +581,8 @@ def generate_epg():
 
     tree = ET.ElementTree(root)
     tree.write("epg.xml", encoding="utf-8", xml_declaration=True)
-    print("File epg.xml generato con successo!")
+    size_mb = os.path.getsize("epg.xml") / (1024 * 1024)
+    print(f"File epg.xml generato con successo! Dimensione: {size_mb:.2f} MB")
 
 
 if __name__ == "__main__":
