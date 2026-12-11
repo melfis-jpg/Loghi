@@ -5,7 +5,6 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 
-# Sorgenti EPG attive (rimossa italy8.xml.gz per 404 Not Found)
 EPG_SOURCES = [
     "https://www.open-epg.com/files/unitedkingdom.xml.gz",
     "https://iptv-epg.org/files/epg-it.xml.gz",
@@ -21,13 +20,12 @@ EPG_SOURCES = [
 ]
 
 KEEP_DAYS_BACK = 0
-KEEP_DAYS_FORWARD = 2
-MAX_PROGS_PER_CHANNEL = 35
-MAX_FILE_SIZE_MB = 85.0
+KEEP_DAYS_FORWARD = 1
+MAX_PROGS_PER_CHANNEL = 12
+MAX_FILE_SIZE_MB = 25.0
 
 
 def normalize_name(text):
-    """Normalizza un nome o ID canale per abbinamenti automatici."""
     if not text:
         return ""
     text = str(text).lower().strip()
@@ -38,7 +36,6 @@ def normalize_name(text):
 
 
 def parse_xmltv_date(date_str):
-    """Converte una data XMLTV in datetime naive per filtrare la finestra utile."""
     if not date_str:
         return None
     m = re.match(r"^(\d{14})", str(date_str).strip())
@@ -51,7 +48,6 @@ def parse_xmltv_date(date_str):
 
 
 def is_programme_in_window(programme, min_dt, max_dt):
-    """Restituisce True se il programma cade nella finestra temporale impostata."""
     start_dt = parse_xmltv_date(programme.get("start"))
     stop_dt = parse_xmltv_date(programme.get("stop"))
     if start_dt is None and stop_dt is None:
@@ -62,7 +58,6 @@ def is_programme_in_window(programme, min_dt, max_dt):
 
 
 def download_and_parse_xml(url, timeout=30):
-    """Scarica e fa il parsing di un XML remoto (supporta sia .gz sia .xml plain)."""
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=timeout) as response:
@@ -84,7 +79,6 @@ def download_and_parse_xml(url, timeout=30):
 
 
 def add_programme(root, ch_id, start_dt, stop_dt, title, desc):
-    """Aggiunge un tag <programme> formattato correttamente."""
     prog = ET.SubElement(
         root,
         "programme",
@@ -99,7 +93,6 @@ def add_programme(root, ch_id, start_dt, stop_dt, title, desc):
 
 
 def clone_programme(programme, target_ch_id):
-    """Clona in modo sicuro un <programme> assegnandolo a target_ch_id."""
     prog_attrib = {
         k: v for k, v in programme.attrib.items() if k != "channel" and v is not None
     }
@@ -122,6 +115,60 @@ def clone_programme(programme, target_ch_id):
     return prog_copy
 
 
+def append_prime_schedule(root, ch_id, now):
+    prime_matches = [
+        {"date": "2026-11-25", "time": "19:30", "title": "UEFA Champions League: PSG vs Roma", "desc": "Diretta esclusiva in streaming su Amazon Prime Video."},
+        {"date": "2026-12-09", "time": "19:30", "title": "UEFA Champions League: Borussia Dortmund vs Inter", "desc": "Diretta esclusiva in streaming su Amazon Prime Video."},
+    ]
+
+    matches_by_date = {}
+    for match in prime_matches:
+        match_start = datetime.strptime(f"{match['date']} {match['time']}", "%Y-%m-%d %H:%M")
+        match_stop = match_start + timedelta(hours=2, minutes=30)
+        if match_stop >= now:
+            matches_by_date[match["date"]] = (match_start, match_stop, match["title"], match["desc"])
+
+    for day in range(-1, 5):
+        base_date = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=day)
+        date_str = base_date.strftime("%Y-%m-%d")
+
+        if date_str in matches_by_date:
+            m_start, m_stop, m_title, m_desc = matches_by_date[date_str]
+            day_start = base_date.replace(hour=0, minute=0, second=0)
+            day_end = base_date.replace(hour=23, minute=59, second=59)
+            morning_end = base_date.replace(hour=14, minute=0, second=0)
+
+            if m_start > morning_end:
+                if morning_end > now:
+                    add_programme(root, ch_id, day_start, morning_end, "Amazon Prime Video - Serie e Cinema", "Panoramica delle produzioni originali e cataloghi in streaming.")
+                if m_start > now:
+                    add_programme(root, ch_id, max(morning_end, day_start), m_start, "Amazon Prime Video - Intrattenimento", "Show, film e programmi in onda sulla piattaforma.")
+            elif m_start > day_start and m_start > now:
+                add_programme(root, ch_id, day_start, m_start, "Amazon Prime Video - Programmazione Prime", "Film, serie TV ed eventi in streaming esclusivo.")
+
+            if m_stop >= now:
+                add_programme(root, ch_id, m_start, m_stop, m_title, m_desc)
+
+            if day_end > m_stop and day_end > now:
+                add_programme(root, ch_id, m_stop, day_end, "Amazon Prime Video - Serata Prime", "Cinema in prima serata e grandi eventi sportivi in esclusiva.")
+        else:
+            slots = [
+                ("00:00", "06:00", "Amazon Prime Video - Contenuti On Demand", "Film, serie TV ed eventi in streaming esclusivo."),
+                ("06:00", "14:00", "Amazon Prime Video - Serie e Cinema", "Panoramica delle produzioni originali e cataloghi in streaming."),
+                ("14:00", "20:00", "Amazon Prime Video - Intrattenimento", "Show, film e programmi in onda sulla piattaforma."),
+                ("20:00", "23:59", "Amazon Prime Video - Serata Prime", "Cinema in prima serata e grandi eventi sportivi in esclusiva."),
+            ]
+            for start_h, stop_h, title, desc in slots:
+                start_dt = datetime.strptime(f"{date_str} {start_h}", "%Y-%m-%d %H:%M")
+                stop_dt = (
+                    datetime.strptime(f"{date_str} {stop_h}", "%Y-%m-%d %H:%M")
+                    if stop_h != "23:59"
+                    else base_date.replace(hour=23, minute=59, second=59)
+                )
+                if stop_dt >= now:
+                    add_programme(root, ch_id, start_dt, stop_dt, title, desc)
+
+
 def generate_epg():
     root = ET.Element("tv", attrib={"generator-info-name": "Ultimate-Hybrid-EPG"})
     now = datetime.now()
@@ -133,7 +180,6 @@ def generate_epg():
     source_id_to_canonical = {}
     per_channel_kept = {}
 
-    # 1 e 2. Caricamento automatico di canali e programmi dalle sorgenti attive
     for url in EPG_SOURCES:
         source = download_and_parse_xml(url)
         if source is None:
@@ -198,7 +244,6 @@ def generate_epg():
         except Exception as e:
             print(f"Errore filtraggio sorgente {url}: {e}")
 
-    # 3. CANALI SPECIALI, LOCALI E SKY PRIMAFILA (Vetrina + Da 1 a 18 + 4K)
     channels_data = {
         "man-ga.it": {
             "name": "Man-Ga",
@@ -227,11 +272,14 @@ def generate_epg():
                 ("Spazio Aperto - Rubrica", "Approfondimenti culturali, sociali e di costume del territorio."),
             ],
         },
+        "PrimeVideo.it": {
+            "name": "Eventi Calcio Amazon Prime",
+            "is_prime": True,
+        },
         "AmazonPrimeVideo.it": {
             "name": "Eventi Calcio Amazon Prime",
             "is_prime": True,
         },
-        # --- CONFIGURAZIONE SKY PRIMAFILA (Vetrina + 1 a 18) ---
         "Primafila.it": {
             "name": "Vetrina Sky Primafila",
             "movie": "Vetrina Sky Primafila - Lista film in primo piano",
@@ -327,7 +375,6 @@ def generate_epg():
             "movie": "TROLL 2 2025",
             "desc": "Sky Primafila 18 - Film in programmazione continuativa.",
         },
-        # --- CONFIGURAZIONE SKY PRIMAFILA 4K ---
         "Primafila-4k.it": {
             "name": "Vetrina Sky Primafila 4k",
             "movie": "Vetrina Sky Primafila - Lista film in primo piano",
@@ -388,7 +435,7 @@ def generate_epg():
             display_name.text = data["name"]
 
         if "shows" in data:
-            for day in range(-1, 4):
+            for day in range(-1, 3):
                 for i, (title, desc) in enumerate(data["shows"]):
                     start_time = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(
                         days=day, hours=i * 6
@@ -398,7 +445,7 @@ def generate_epg():
                         add_programme(root, ch_id, start_time, stop_time, title, desc)
 
         if "movie" in data:
-            for day in range(-1, 5):
+            for day in range(-1, 3):
                 base_date = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=day)
                 slots = [
                     ("00:00", "06:00", data["movie"], data["desc"]),
@@ -417,87 +464,8 @@ def generate_epg():
                         add_programme(root, ch_id, start_dt, stop_dt, title, desc)
 
         if data.get("is_prime"):
-            prime_matches = [
-                {"date": "2026-11-25", "time": "19:30", "title": "UEFA Champions League: PSG vs Roma", "desc": "Diretta esclusiva in streaming su Amazon Prime Video."},
-                {"date": "2026-12-09", "time": "19:30", "title": "UEFA Champions League: Borussia Dortmund vs Inter", "desc": "Diretta esclusiva in streaming su Amazon Prime Video."},
-            ]
+            append_prime_schedule(root, ch_id, now)
 
-            matches_by_date = {}
-            for match in prime_matches:
-                match_start = datetime.strptime(f"{match['date']} {match['time']}", "%Y-%m-%d %H:%M")
-                match_stop = match_start + timedelta(hours=2, minutes=30)
-                if match_stop >= now:
-                    matches_by_date[match["date"]] = (match_start, match_stop, match["title"], match["desc"])
-
-            for day in range(-1, 32):
-                base_date = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=day)
-                date_str = base_date.strftime("%Y-%m-%d")
-
-                if date_str in matches_by_date:
-                    m_start, m_stop, m_title, m_desc = matches_by_date[date_str]
-                    day_start = base_date.replace(hour=0, minute=0, second=0)
-                    day_end = base_date.replace(hour=23, minute=59, second=59)
-                    morning_end = base_date.replace(hour=14, minute=0, second=0)
-
-                    if m_start > morning_end:
-                        if morning_end > now:
-                            add_programme(
-                                root,
-                                ch_id,
-                                day_start,
-                                morning_end,
-                                "Amazon Prime Video - Serie e Cinema",
-                                "Panoramica delle produzioni originali e cataloghi in streaming.",
-                            )
-                        if m_start > now:
-                            add_programme(
-                                root,
-                                ch_id,
-                                max(morning_end, day_start),
-                                m_start,
-                                "Amazon Prime Video - Intrattenimento",
-                                "Show, film e programmi in onda sulla piattaforma.",
-                            )
-                    elif m_start > day_start and m_start > now:
-                        add_programme(
-                            root,
-                            ch_id,
-                            day_start,
-                            m_start,
-                            "Amazon Prime Video - Programmazione Prime",
-                            "Film, serie TV ed eventi in streaming esclusivo.",
-                        )
-
-                    if m_stop >= now:
-                        add_programme(root, ch_id, m_start, m_stop, m_title, m_desc)
-
-                    if day_end > m_stop and day_end > now:
-                        add_programme(
-                            root,
-                            ch_id,
-                            m_stop,
-                            day_end,
-                            "Amazon Prime Video - Serata Prime",
-                            "Cinema in prima serata e grandi eventi sportivi in esclusiva.",
-                        )
-                else:
-                    slots = [
-                        ("00:00", "06:00", "Amazon Prime Video - Contenuti On Demand", "Film, serie TV ed eventi in streaming esclusivo."),
-                        ("06:00", "14:00", "Amazon Prime Video - Serie e Cinema", "Panoramica delle produzioni originali e cataloghi in streaming."),
-                        ("14:00", "20:00", "Amazon Prime Video - Intrattenimento", "Show, film e programmi in onda sulla piattaforma."),
-                        ("20:00", "23:59", "Amazon Prime Video - Serata Prime", "Cinema in prima serata e grandi eventi sportivi in esclusiva."),
-                    ]
-                    for start_h, stop_h, title, desc in slots:
-                        start_dt = datetime.strptime(f"{date_str} {start_h}", "%Y-%m-%d %H:%M")
-                        stop_dt = (
-                            datetime.strptime(f"{date_str} {stop_h}", "%Y-%m-%d %H:%M")
-                            if stop_h != "23:59"
-                            else base_date.replace(hour=23, minute=59, second=59)
-                        )
-                        if stop_dt >= now:
-                            add_programme(root, ch_id, start_dt, stop_dt, title, desc)
-
-    # Trim dei programmi in coda solo se necessario per restare sotto i 100 MB di GitHub
     max_bytes = int(MAX_FILE_SIZE_MB * 1024 * 1024)
     all_progs = root.findall("programme")
     while len(ET.tostring(root, encoding="utf-8")) > max_bytes and len(all_progs) > 100:
