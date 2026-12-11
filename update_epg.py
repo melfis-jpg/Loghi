@@ -21,33 +21,6 @@ EPG_SOURCES = [
     "https://epgshare01.online/epgshare01/epg_ripper_RAKUTEN1.xml.gz",
 ]
 
-# Alias noti -> chiave normalizzata del canale per forzare l'aggancio anche con ID particolari
-EXTRA_ID_ALIASES = {
-    "rete.4.it": "rete4",
-    "rete4.it": "rete4",
-    "canale.5.it": "canale5",
-    "canale5.it": "canale5",
-    "italia.1.it": "italia1",
-    "talia.1.it": "italia1",
-    "italia1.it": "italia1",
-    "la7.hd.it": "la7",
-    "la7.it": "la7",
-    "tv8.hd.it": "tv8",
-    "tv8.it": "tv8",
-    "nove.it": "nove",
-    "it9000060q": "nove",
-    "20.it": "20mediaset",
-    "20mediaset.it": "20mediaset",
-    "27.twentyseven.it": "twentyseven",
-    "twentyseven.it": "twentyseven",
-    "tv2000.ch": "tv2000",
-    "tv2000.it": "tv2000",
-    "la7 cinema.it": "la7cinema",
-    "la7cinema.it": "la7cinema",
-    "la7d.it": "la7d",
-}
-
-
 def normalize_name(text):
     """Normalizza un nome o ID canale (gestendo formati tipo Canale.5.it e Canale5.it)."""
     if not text:
