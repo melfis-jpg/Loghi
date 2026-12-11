@@ -23,14 +23,32 @@ EPG_SOURCES = [
 
 
 def normalize_name(text):
-    """Normalizza un nome o ID canale per abbinamenti automatici."""
+    """Normalizza un nome o ID canale (gestendo formati tipo Canale.5.it e Canale5.it)."""
     if not text:
         return ""
     text = text.lower().strip()
     text = re.sub(r"\.(it|uk|ch|de|fr|es|us)$", "", text)
-    text = re.sub(r"\b(hd|fhd|uhd|4k|sd|plus|\+|it|ita)\b", "", text)
+    text = re.sub(r"[\._\-]+", " ", text)
+    text = re.sub(r"\b(hd|fhd|uhd|4k|sd|plus|it|ita)\b", "", text)
     text = re.sub(r"[^a-z0-9]+", "", text)
     return text
+
+
+def build_dot_variant(ch_id):
+    """Genera una variante alternativa con/senza punto prima del suffisso paese (es. Canale5.it <-> Canale.5.it)."""
+    if not ch_id or "." not in ch_id:
+        return None
+    parts = ch_id.rsplit(".", 1)
+    base, tld = parts[0], parts[1]
+    if "." in base:
+        # Ha già punti nel nome (es. Canale.5) -> prova anche senza punti interni
+        return f"{base.replace('.', '')}.{tld}"
+    else:
+        # Senza punti interni (es. Canale5) -> prova anche separando lettere e numeri (Canale.5)
+        dotted = re.sub(r"([a-zA-Z]+)([0-9]+)", r"\1.\2", base)
+        if dotted != base:
+            return f"{dotted}.{tld}"
+    return None
 
 
 def download_and_parse_xml(url, timeout=30):
@@ -62,6 +80,23 @@ def add_programme(root, ch_id, start_dt, stop_dt, title, desc):
     ET.SubElement(prog, "desc", attrib={"lang": "it"}).text = desc
 
 
+def clone_programme_for_channel(programme, target_ch_id):
+    """Clona un elemento <programme> assegnandolo al canale target_ch_id."""
+    prog_copy = ET.Element("programme", attrib={
+        k: v for k, v in programme.attrib.items() if k != "channel"
+    })
+    prog_copy.attrib["channel"] = target_ch_id
+    for child in programme:
+        child_copy = ET.Element(child.tag, attrib=child.attrib)
+        child_copy.text = child.text
+        for sub in child:
+            sub_copy = ET.SubElement(sub.tag, attrib=sub.attrib)
+            sub_copy.text = sub.text
+            child_copy.append(sub_copy)
+        prog_copy.append(child_copy)
+    return prog_copy
+
+
 def generate_epg():
     root = ET.Element("tv", attrib={"generator-info-name": "Ultimate-Hybrid-EPG"})
     now = datetime.now()
@@ -70,6 +105,8 @@ def generate_epg():
     norm_to_canonical_id = {}
     # Mappa qualsiasi ID sorgente (lowercase) -> ID canonico
     source_id_to_canonical = {}
+    # Mappa ID canonico -> eventuale variante con/senza punto (es. Canale5.it <-> Canale.5.it)
+    canonical_to_variant = {}
     # Traccia gli ID/nomi normalizzati che hanno già ricevuto programmi dalle sorgenti esterne
     external_prog_channels = set()
 
@@ -103,6 +140,10 @@ def generate_epg():
 
                 if raw_ch_id:
                     source_id_to_canonical[raw_ch_id.lower()] = canonical_id
+                    variant_id = build_dot_variant(raw_ch_id)
+                    if variant_id and variant_id.lower() != raw_ch_id.lower():
+                        source_id_to_canonical[variant_id.lower()] = canonical_id
+                        canonical_to_variant[canonical_id] = variant_id
 
                 # Registra anche eventuali varianti del nome normalizzato verso lo stesso ID canonico
                 for dn in display_names:
@@ -122,6 +163,15 @@ def generate_epg():
                         dn_elem.text = canonical_id
                     root.append(ch_copy)
 
+                # Aggiunge anche l'eventuale variante con/senza punto (es. Canale.5.it / Canale5.it)
+                variant_id = canonical_to_variant.get(canonical_id)
+                if variant_id and variant_id.lower() not in seen_channels:
+                    seen_channels.add(variant_id.lower())
+                    var_copy = ET.Element("channel", attrib={"id": variant_id})
+                    dn_var = ET.SubElement(var_copy, "display-name")
+                    dn_var.text = display_names[0] if display_names else variant_id
+                    root.append(var_copy)
+
             for programme in source.findall("programme"):
                 raw_ref = (programme.get("channel") or "").strip()
                 if not raw_ref:
@@ -135,19 +185,17 @@ def generate_epg():
                 if norm_ref:
                     external_prog_channels.add(norm_ref)
 
-                prog_copy = ET.Element("programme", attrib={
-                    k: v for k, v in programme.attrib.items() if k != "channel"
-                })
-                prog_copy.attrib["channel"] = canonical_ref
-                for child in programme:
-                    child_copy = ET.Element(child.tag, attrib=child.attrib)
-                    child_copy.text = child.text
-                    for sub in child:
-                        sub_copy = ET.SubElement(sub.tag, attrib=sub.attrib)
-                        sub_copy.text = sub.text
-                        prog_copy.append(sub_copy)
-                    prog_copy.append(child_copy)
-                root.append(prog_copy)
+                root.append(clone_programme_for_channel(programme, canonical_ref))
+
+                # Se esiste una variante con/senza punto per questo canale, clona il programma anche lì
+                variant_id = canonical_to_variant.get(canonical_ref) or build_dot_variant(canonical_ref)
+                if variant_id and variant_id.lower() != canonical_ref.lower():
+                    if variant_id.lower() not in seen_channels:
+                        seen_channels.add(variant_id.lower())
+                        var_ch = ET.Element("channel", attrib={"id": variant_id})
+                        ET.SubElement(var_ch, "display-name").text = variant_id
+                        root.append(var_ch)
+                    root.append(clone_programme_for_channel(programme, variant_id))
         except Exception as e:
             print(f"Errore filtraggio sorgente {url}: {e}")
 
