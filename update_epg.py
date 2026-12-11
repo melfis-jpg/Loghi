@@ -5,11 +5,10 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 
-# Lista unificata di tutte le sorgenti EPG (senza duplicati)
+# Lista unificata delle sorgenti EPG attive (rimossa italy8.xml.gz per 404 Not Found)
 EPG_SOURCES = [
     "https://www.open-epg.com/files/unitedkingdom.xml.gz",
     "https://iptv-epg.org/files/epg-it.xml.gz",
-    "https://www.open-epg.com/files/italy8.xml.gz",
     "https://epgshare01.online/epgshare01/epg_ripper_IT1.xml.gz",
     "https://raw.githubusercontent.com/matthuisman/i.mjh.nz/refs/heads/master/SamsungTVPlus/it.xml",
     "https://raw.githubusercontent.com/matthuisman/i.mjh.nz/refs/heads/master/PlutoTV/it.xml",
@@ -31,11 +30,23 @@ TARGET_CHANNEL_ALIASES = {
 }
 
 
+def safe_subelement(parent, tag, attrib=None):
+    """Crea un SubElement solo se tag è una stringa valida, evitando TypeError."""
+    if not isinstance(tag, str) or not tag.strip():
+        return None
+    clean_attrib = {}
+    if isinstance(attrib, dict):
+        for k, v in attrib.items():
+            if isinstance(k, str) and v is not None:
+                clean_attrib[k] = str(v)
+    return ET.SubElement(parent, tag.strip(), attrib=clean_attrib)
+
+
 def normalize_name(text):
     """Normalizza un nome o ID canale (gestendo formati tipo Canale.5.it e Canale5.it)."""
     if not text:
         return ""
-    text = text.lower().strip()
+    text = str(text).lower().strip()
     text = re.sub(r"\.(it|uk|ch|de|fr|es|us)$", "", text)
     text = re.sub(r"[\._\-]+", " ", text)
     text = re.sub(r"\b(hd|fhd|uhd|4k|sd|plus|it|ita)\b", "", text)
@@ -51,10 +62,9 @@ def build_dot_variant(ch_id):
     base, tld = parts[0], parts[1]
     if "." in base:
         return f"{base.replace('.', '')}.{tld}"
-    else:
-        dotted = re.sub(r"([a-zA-Z]+)([0-9]+)", r"\1.\2", base)
-        if dotted != base:
-            return f"{dotted}.{tld}"
+    dotted = re.sub(r"([a-zA-Z]+)([0-9]+)", r"\1.\2", base)
+    if dotted != base:
+        return f"{dotted}.{tld}"
     return None
 
 
@@ -82,29 +92,51 @@ def download_and_parse_xml(url, timeout=30):
 
 def add_programme(root, ch_id, start_dt, stop_dt, title, desc):
     """Aggiunge un tag <programme> formattato correttamente."""
-    prog = ET.SubElement(root, "programme", attrib={
-        "start": start_dt.strftime("%Y%m%d%H%M%S +0100"),
-        "stop": stop_dt.strftime("%Y%m%d%H%M%S +0100"),
-        "channel": ch_id
-    })
-    ET.SubElement(prog, "title", attrib={"lang": "it"}).text = title
-    ET.SubElement(prog, "desc", attrib={"lang": "it"}).text = desc
+    prog = safe_subelement(
+        root,
+        "programme",
+        attrib={
+            "start": start_dt.strftime("%Y%m%d%H%M%S +0100"),
+            "stop": stop_dt.strftime("%Y%m%d%H%M%S +0100"),
+            "channel": ch_id,
+        },
+    )
+    if prog is not None:
+        t_elem = safe_subelement(prog, "title", attrib={"lang": "it"})
+        if t_elem is not None:
+            t_elem.text = str(title)
+        d_elem = safe_subelement(prog, "desc", attrib={"lang": "it"})
+        if d_elem is not None:
+            d_elem.text = str(desc)
 
 
 def clone_programme_for_channel(programme, target_ch_id):
     """Clona un elemento <programme> assegnandolo al canale target_ch_id."""
-    prog_copy = ET.Element("programme", attrib={
-        k: v for k, v in programme.attrib.items() if k != "channel"
-    })
-    prog_copy.attrib["channel"] = target_ch_id
+    prog_attrib = {
+        k: str(v) for k, v in programme.attrib.items() if k != "channel" and v is not None
+    }
+    prog_attrib["channel"] = str(target_ch_id)
+    prog_copy = ET.Element("programme", attrib=prog_attrib)
+
     for child in programme:
-        child_copy = ET.Element(child.tag, attrib=child.attrib)
+        if not isinstance(child.tag, str) or not child.tag.strip():
+            continue
+        child_attrib = {
+            k: str(v) for k, v in child.attrib.items() if isinstance(k, str) and v is not None
+        }
+        child_copy = ET.Element(child.tag.strip(), attrib=child_attrib)
         child_copy.text = child.text
         for sub in child:
-            sub_copy = ET.SubElement(sub.tag, attrib=sub.attrib)
-            sub_copy.text = sub.text
-            child_copy.append(sub_copy)
+            if not isinstance(sub.tag, str) or not sub.tag.strip():
+                continue
+            sub_attrib = {
+                k: str(v) for k, v in sub.attrib.items() if isinstance(k, str) and v is not None
+            }
+            sub_copy = safe_subelement(child_copy, sub.tag.strip(), attrib=sub_attrib)
+            if sub_copy is not None:
+                sub_copy.text = sub.text
         prog_copy.append(child_copy)
+
     return prog_copy
 
 
@@ -112,13 +144,9 @@ def generate_epg():
     root = ET.Element("tv", attrib={"generator-info-name": "Ultimate-Hybrid-EPG"})
     now = datetime.now()
     seen_channels = set()
-    # Mappa nome normalizzato -> primo ID canonico assegnato
     norm_to_canonical_id = {}
-    # Mappa qualsiasi ID sorgente (lowercase) -> ID canonico
     source_id_to_canonical = {}
-    # Mappa ID canonico -> eventuale variante con/senza punto (es. Canale5.it <-> Canale.5.it)
     canonical_to_variant = {}
-    # Conta i programmi reali ricevuti per ciascun ID/nome normalizzato
     external_prog_counts = {}
 
     # 1 e 2. Caricamento automatico di TUTTI i canali e programmi da tutte le sorgenti
@@ -162,23 +190,26 @@ def generate_epg():
 
                 if canonical_id.lower() not in seen_channels:
                     seen_channels.add(canonical_id.lower())
-                    ch_copy = ET.Element("channel", attrib={"id": canonical_id})
-                    if display_names:
-                        for dn_text in display_names:
-                            dn_elem = ET.SubElement(ch_copy, "display-name")
-                            dn_elem.text = dn_text
-                    else:
-                        dn_elem = ET.SubElement(ch_copy, "display-name")
-                        dn_elem.text = canonical_id
-                    root.append(ch_copy)
+                    ch_copy = safe_subelement(root, "channel", attrib={"id": canonical_id})
+                    if ch_copy is not None:
+                        if display_names:
+                            for dn_text in display_names:
+                                dn_elem = safe_subelement(ch_copy, "display-name")
+                                if dn_elem is not None:
+                                    dn_elem.text = dn_text
+                        else:
+                            dn_elem = safe_subelement(ch_copy, "display-name")
+                            if dn_elem is not None:
+                                dn_elem.text = canonical_id
 
                 variant_id = canonical_to_variant.get(canonical_id)
                 if variant_id and variant_id.lower() not in seen_channels:
                     seen_channels.add(variant_id.lower())
-                    var_copy = ET.Element("channel", attrib={"id": variant_id})
-                    dn_var = ET.SubElement(var_copy, "display-name")
-                    dn_var.text = display_names[0] if display_names else variant_id
-                    root.append(var_copy)
+                    var_copy = safe_subelement(root, "channel", attrib={"id": variant_id})
+                    if var_copy is not None:
+                        dn_var = safe_subelement(var_copy, "display-name")
+                        if dn_var is not None:
+                            dn_var.text = display_names[0] if display_names else variant_id
 
             for programme in source.findall("programme"):
                 raw_ref = (programme.get("channel") or "").strip()
@@ -186,7 +217,7 @@ def generate_epg():
                     continue
                 canonical_ref = source_id_to_canonical.get(
                     raw_ref.lower(),
-                    norm_to_canonical_id.get(normalize_name(raw_ref), raw_ref)
+                    norm_to_canonical_id.get(normalize_name(raw_ref), raw_ref),
                 )
                 norm_ref = normalize_name(canonical_ref)
                 norm_raw = normalize_name(raw_ref)
@@ -201,9 +232,11 @@ def generate_epg():
                 if variant_id and variant_id.lower() != canonical_ref.lower():
                     if variant_id.lower() not in seen_channels:
                         seen_channels.add(variant_id.lower())
-                        var_ch = ET.Element("channel", attrib={"id": variant_id})
-                        ET.SubElement(var_ch, "display-name").text = variant_id
-                        root.append(var_ch)
+                        var_ch = safe_subelement(root, "channel", attrib={"id": variant_id})
+                        if var_ch is not None:
+                            dn_v = safe_subelement(var_ch, "display-name")
+                            if dn_v is not None:
+                                dn_v.text = variant_id
                     root.append(clone_programme_for_channel(programme, variant_id))
         except Exception as e:
             print(f"Errore filtraggio sorgente {url}: {e}")
@@ -233,9 +266,11 @@ def generate_epg():
         if matched_progs:
             if target_id.lower() not in seen_channels:
                 seen_channels.add(target_id.lower())
-                t_ch = ET.Element("channel", attrib={"id": target_id})
-                ET.SubElement(t_ch, "display-name").text = target_id
-                root.append(t_ch)
+                t_ch = safe_subelement(root, "channel", attrib={"id": target_id})
+                if t_ch is not None:
+                    dn_t = safe_subelement(t_ch, "display-name")
+                    if dn_t is not None:
+                        dn_t.text = target_id
             for mp in matched_progs:
                 root.append(clone_programme_for_channel(mp, target_id))
             for k in (target_id.lower(), normalize_name(target_id)):
@@ -250,8 +285,8 @@ def generate_epg():
                 ("Lady Georgie - Anime Classic", "Le avventure, i drammi e i romanzi nella Londra del XIX secolo con Georgie."),
                 ("Capitan Harlock - Spazio Pirata", "Le epiche battaglie dell'Arcadia contro le Mazoniane per la salvezza della Terra."),
                 ("Gotrinitron / Robot Storici", "I grandi classici dei robottoni giapponesi che hanno fatto la storia dell'animazione."),
-                ("Anime Night - Selezione Cult", "Gli episodi più amati e le pietre miliari della golden age degli anime giapponesi.")
-            ]
+                ("Anime Night - Selezione Cult", "Gli episodi più amati e le pietre miliari della golden age degli anime giapponesi."),
+            ],
         },
         "TopCalcio24.it": {
             "name": "Top Calcio 24 Hd",
@@ -259,8 +294,8 @@ def generate_epg():
                 ("Apericalcio", "Un piacevole momento per gli appassionati di calcio di ogni età ed esperienza."),
                 ("Azzurro Italia TG", "Servizi, approfondimenti, interviste e ultime notizie sul mondo del calciomercato italiano."),
                 ("Alta quota", "Interviste, novità, servizi e tutte le ultime notizie relative al mondo del calcio."),
-                ("Diretta stadio", "Commenti, collegamenti e dibattiti in tempo reale sulla giornata calcistica.")
-            ]
+                ("Diretta stadio", "Commenti, collegamenti e dibattiti in tempo reale sulla giornata calcistica."),
+            ],
         },
         "Canale21.it": {
             "name": "Canale 21",
@@ -268,171 +303,169 @@ def generate_epg():
                 ("Tg Campania - Informazione", "Notiziario regionale in diretta con approfondimenti di cronaca e attualità."),
                 ("Il Bello del Calcio", "La storica trasmissione sportiva dedicata alle squadre campane e al grande calcio."),
                 ("Campania Sport", "Dibattiti, collegamenti e moviola in tempo reale sui temi del campionato."),
-                ("Spazio Aperto - Rubrica", "Approfondimenti culturali, sociali e di costume del territorio.")
-            ]
+                ("Spazio Aperto - Rubrica", "Approfondimenti culturali, sociali e di costume del territorio."),
+            ],
         },
         "AmazonPrimeVideo.it": {
             "name": "Eventi Calcio Amazon Prime",
-            "is_prime": True
+            "is_prime": True,
         },
-        # --- CONFIGURAZIONE SKY PRIMAFILA (Vetrina + 1 a 18) ---
         "Primafila.it": {
             "name": "Vetrina Sky Primafila",
             "movie": "Vetrina Sky Primafila - Lista film in primo piano",
-            "desc": "Panoramica completa delle prime visioni e dei titoli in programmazione su Sky Primafila."
+            "desc": "Panoramica completa delle prime visioni e dei titoli in programmazione su Sky Primafila.",
         },
         "Primafila1HD.it": {
             "name": "PRIMAFILA 1",
             "movie": "BLACK PHONE 2 2025",
-            "desc": "Sky Primafila Premiere 1 HD - Prima visione cinematografica."
+            "desc": "Sky Primafila Premiere 1 HD - Prima visione cinematografica.",
         },
         "Primafila2HD.it": {
             "name": "PRIMAFILA 2",
             "movie": "SUPERMAN 2025",
-            "desc": "Sky Primafila Premiere 2 HD - Prima visione cinematografica."
+            "desc": "Sky Primafila Premiere 2 HD - Prima visione cinematografica.",
         },
         "Primafila3HD.it": {
             "name": "PRIMAFILA 3",
             "movie": "MISSION IMPOSSIBLE 2025",
-            "desc": "Sky Primafila Premiere 3 HD - Prima visione cinematografica."
+            "desc": "Sky Primafila Premiere 3 HD - Prima visione cinematografica.",
         },
         "Primafila4HD.it": {
             "name": "PRIMAFILA 4",
             "movie": "WEAPONS 2025",
-            "desc": "Sky Primafila Premiere 4 HD - Prima visione cinematografica."
+            "desc": "Sky Primafila Premiere 4 HD - Prima visione cinematografica.",
         },
         "Primafila5HD.it": {
             "name": "PRIMAFILA 5",
             "movie": "TROLL 2025",
-            "desc": "Sky Primafila Premiere 5 HD - Prima visione cinematografica."
+            "desc": "Sky Primafila Premiere 5 HD - Prima visione cinematografica.",
         },
         "Primafila6.it": {
             "name": "PRIMAFILA 6",
             "movie": "E COLPA NOSTRA 2025",
-            "desc": "Sky Primafila Premiere 6 HD - Prima visione cinematografica."
+            "desc": "Sky Primafila Premiere 6 HD - Prima visione cinematografica.",
         },
         "Primafila7.it": {
             "name": "PRIMAFILA 7",
             "movie": "LILO E STITCH 2025",
-            "desc": "Sky Primafila Premiere 7 HD - Prima visione cinematografica."
+            "desc": "Sky Primafila Premiere 7 HD - Prima visione cinematografica.",
         },
         "Primafila8.it": {
             "name": "PRIMAFILA 8",
             "movie": "NOBODY 2 2025",
-            "desc": "Sky Primafila Premiere 8 HD - Prima visione cinematografica."
+            "desc": "Sky Primafila Premiere 8 HD - Prima visione cinematografica.",
         },
         "Primafila9.it": {
             "name": "PRIMAFILA 9",
             "movie": "JURASSIC WORLD 2025",
-            "desc": "Sky Primafila Premiere 9 HD - Prima visione cinematografica."
+            "desc": "Sky Primafila Premiere 9 HD - Prima visione cinematografica.",
         },
         "Primafila10.it": {
             "name": "PRIMAFILA 10",
             "movie": "THE CONJURING IL RITO 2025",
-            "desc": "Sky Primafila Premiere 10 HD - Prima visione cinematografica."
+            "desc": "Sky Primafila Premiere 10 HD - Prima visione cinematografica.",
         },
         "Primafila11.it": {
             "name": "PRIMAFILA 11",
             "movie": "LILO E STITCH 2025",
-            "desc": "Sky Primafila 11 - Film in programmazione continuativa."
+            "desc": "Sky Primafila 11 - Film in programmazione continuativa.",
         },
         "Primafila12.it": {
             "name": "PRIMAFILA 12",
             "movie": "LILO E STITCH 2025",
-            "desc": "Sky Primafila 12 - Film in programmazione continuativa."
+            "desc": "Sky Primafila 12 - Film in programmazione continuativa.",
         },
         "Primafila13.it": {
             "name": "PRIMAFILA 13",
             "movie": "LILO E STITCH 2025",
-            "desc": "Sky Primafila 13 - Film in programmazione continuativa."
+            "desc": "Sky Primafila 13 - Film in programmazione continuativa.",
         },
         "Primafila14.it": {
             "name": "PRIMAFILA 14",
             "movie": "TROLL 2 2025",
-            "desc": "Sky Primafila 14 - Film in programmazione continuativa."
+            "desc": "Sky Primafila 14 - Film in programmazione continuativa.",
         },
         "Primafila15.it": {
             "name": "PRIMAFILA 15",
             "movie": "TROLL 2 2025",
-            "desc": "Sky Primafila 15 - Film in programmazione continuativa."
+            "desc": "Sky Primafila 15 - Film in programmazione continuativa.",
         },
         "Primafila16.it": {
             "name": "PRIMAFILA 16",
             "movie": "TROLL 2 2025",
-            "desc": "Sky Primafila 16 - Film in programmazione continuativa."
+            "desc": "Sky Primafila 16 - Film in programmazione continuativa.",
         },
         "Primafila17.it": {
             "name": "PRIMAFILA 17",
             "movie": "TROLL 2 2025",
-            "desc": "Sky Primafila 17 - Film in programmazione continuativa."
+            "desc": "Sky Primafila 17 - Film in programmazione continuativa.",
         },
         "Primafila18.it": {
             "name": "PRIMAFILA 18",
             "movie": "TROLL 2 2025",
-            "desc": "Sky Primafila 18 - Film in programmazione continuativa."
+            "desc": "Sky Primafila 18 - Film in programmazione continuativa.",
         },
-        # --- CONFIGURAZIONE SKY PRIMAFILA 4K ---
         "Primafila-4k.it": {
             "name": "Vetrina Sky Primafila 4k",
             "movie": "Vetrina Sky Primafila - Lista film in primo piano",
-            "desc": "Panoramica completa delle prime visioni e dei titoli in programmazione su Sky Primafila."
+            "desc": "Panoramica completa delle prime visioni e dei titoli in programmazione su Sky Primafila.",
         },
         "Primafila1-4k.it": {
             "name": "PRIMAFILA 1 4K",
             "movie": "SNAKE EYES: G.I. JOE - LE ORIGINI • THE SUICIDE SQUAD - MISSIONE SUICIDA",
-            "desc": "In programmazione:\n• SNAKE EYES: G.I. JOE - LE ORIGINI\n• THE SUICIDE SQUAD - MISSIONE SUICIDA"
+            "desc": "In programmazione:\n• SNAKE EYES: G.I. JOE - LE ORIGINI\n• THE SUICIDE SQUAD - MISSIONE SUICIDA",
         },
         "Primafila2-4k.it": {
             "name": "PRIMAFILA 2 4K",
             "movie": "BLACK WIDOW • JUNGLE CRUISE",
-            "desc": "In programmazione:\n• BLACK WIDOW\n• JUNGLE CRUISE"
+            "desc": "In programmazione:\n• BLACK WIDOW\n• JUNGLE CRUISE",
         },
         "Primafila3-4k.it": {
             "name": "PRIMAFILA 3 4K",
             "movie": "FAST E FURIOS 9 - THE FAST SAGA",
-            "desc": "Sky Primafila Premiere 3 HD - Prima visione cinematografica."
+            "desc": "Sky Primafila Premiere 3 HD - Prima visione cinematografica.",
         },
         "Primafila4-4k.it": {
             "name": "PRIMAFILA 4 4K",
             "movie": "RITORNO AL CRIMINE • MIA MOGLIE È UN FANTASMA • I CROODS 2 - UNA NUOVA ERA",
-            "desc": "In programmazione:\n• RITORNO AL CRIMINE\n• MIA MOGLIE È UN FANTASMA\n• I CROODS 2 - UNA NUOVA ERA"
+            "desc": "In programmazione:\n• RITORNO AL CRIMINE\n• MIA MOGLIE È UN FANTASMA\n• I CROODS 2 - UNA NUOVA ERA",
         },
         "Primafila5-4k.it": {
             "name": "PRIMAFILA 5 4K",
             "movie": "SPACE JAM - NEW LEGENDS • PETER RABBIT 2: UN BIRBANTE IN FUGA",
-            "desc": "In programmazione:\n• SPACE JAM - NEW LEGENDS\n• PETER RABBIT 2: UN BIRBANTE IN FUGA"
+            "desc": "In programmazione:\n• SPACE JAM - NEW LEGENDS\n• PETER RABBIT 2: UN BIRBANTE IN FUGA",
         },
         "Primafila6-4k.it": {
             "name": "PRIMAFILA 6 4K",
             "movie": "L'ULTIMO MERCENARIO • JOLT",
-            "desc": "In programmazione:\n• L'ULTIMO MERCENARIO\n• JOLT"
+            "desc": "In programmazione:\n• L'ULTIMO MERCENARIO\n• JOLT",
         },
         "Primafila7-4k.it": {
             "name": "PRIMAFILA 7 4K",
             "movie": "LUCA • VIVO",
-            "desc": "In programmazione:\n• LUCA\n• VIVO"
+            "desc": "In programmazione:\n• LUCA\n• VIVO",
         },
         "Primafila8-4k.it": {
             "name": "PRIMAFILA 8 4K",
             "movie": "LA NOTTE DEL GIUDIZIO PER SEMPRE • BLOOD RED SKY",
-            "desc": "In programmazione:\n• LA NOTTE DEL GIUDIZIO PER SEMPRE\n• BLOOD RED SKY"
+            "desc": "In programmazione:\n• LA NOTTE DEL GIUDIZIO PER SEMPRE\n• BLOOD RED SKY",
         },
         "Primafila9-4k.it": {
             "name": "PRIMAFILA 9 4K",
             "movie": "COME TI AMMAZZO IL BODYGUARD 2 • LA GUERRA DI DOMANI",
-            "desc": "In programmazione:\n• COME TI AMMAZZO IL BODYGUARD 2\n• LA GUERRA DI DOMANI"
-        }
+            "desc": "In programmazione:\n• COME TI AMMAZZO IL BODYGUARD 2\n• LA GUERRA DI DOMANI",
+        },
     }
 
     for ch_id, data in channels_data.items():
         if ch_id.lower() not in seen_channels:
             seen_channels.add(ch_id.lower())
-            ch_elem = ET.SubElement(root, "channel", attrib={"id": ch_id})
-            display_name = ET.SubElement(ch_elem, "display-name", attrib={"lang": "it"})
-            display_name.text = data["name"]
+            ch_elem = safe_subelement(root, "channel", attrib={"id": ch_id})
+            if ch_elem is not None:
+                display_name = safe_subelement(ch_elem, "display-name", attrib={"lang": "it"})
+                if display_name is not None:
+                    display_name.text = data["name"]
 
-        # Usa la guida originale esterna se disponibile con programmi sufficienti,
-        # altrimenti applica la guida fissa predefinita
         if "shows" in data:
             mapped_id = norm_to_canonical_id.get(normalize_name(data["name"]), ch_id).lower()
             ext_count = max(
@@ -444,11 +477,12 @@ def generate_epg():
             if ext_count < 4:
                 for day in range(-1, 5):
                     for i, (title, desc) in enumerate(data["shows"]):
-                        start_time = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=day, hours=i*6)
+                        start_time = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(
+                            days=day, hours=i * 6
+                        )
                         stop_time = start_time + timedelta(hours=6)
                         add_programme(root, ch_id, start_time, stop_time, title, desc)
 
-        # Gestione Sky Primafila (Vetrina, da 1 a 18 e 4K) con blocchi giornalieri continui
         if "movie" in data:
             for day in range(-1, 6):
                 base_date = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=day)
@@ -456,18 +490,21 @@ def generate_epg():
                     ("00:00", "06:00", data["movie"], data["desc"]),
                     ("06:00", "12:00", data["movie"], data["desc"]),
                     ("12:00", "18:00", data["movie"], data["desc"]),
-                    ("18:00", "23:59", data["movie"], data["desc"])
+                    ("18:00", "23:59", data["movie"], data["desc"]),
                 ]
                 for start_h, stop_h, title, desc in slots:
                     start_dt = datetime.strptime(f"{base_date.strftime('%Y-%m-%d')} {start_h}", "%Y-%m-%d %H:%M")
-                    stop_dt = datetime.strptime(f"{base_date.strftime('%Y-%m-%d')} {stop_h}", "%Y-%m-%d %H:%M") if stop_h != "23:59" else base_date.replace(hour=23, minute=59, second=59)
+                    stop_dt = (
+                        datetime.strptime(f"{base_date.strftime('%Y-%m-%d')} {stop_h}", "%Y-%m-%d %H:%M")
+                        if stop_h != "23:59"
+                        else base_date.replace(hour=23, minute=59, second=59)
+                    )
                     add_programme(root, ch_id, start_dt, stop_dt, title, desc)
 
-        # Gestione Amazon Prime Video (ID: AmazonPrimeVideo.it) senza sovrapposizioni
         if data.get("is_prime"):
             prime_matches = [
                 {"date": "2026-11-25", "time": "19:30", "title": "UEFA Champions League: PSG vs Roma", "desc": "Diretta esclusiva in streaming su Amazon Prime Video."},
-                {"date": "2026-12-09", "time": "19:30", "title": "UEFA Champions League: Borussia Dortmund vs Inter", "desc": "Diretta esclusiva in streaming su Amazon Prime Video."}
+                {"date": "2026-12-09", "time": "19:30", "title": "UEFA Champions League: Borussia Dortmund vs Inter", "desc": "Diretta esclusiva in streaming su Amazon Prime Video."},
             ]
 
             matches_by_date = {}
@@ -487,28 +524,59 @@ def generate_epg():
                     morning_end = base_date.replace(hour=14, minute=0, second=0)
 
                     if m_start > morning_end:
-                        add_programme(root, ch_id, day_start, morning_end, "Amazon Prime Video - Serie e Cinema", "Panoramica delle produzioni originali e cataloghi in streaming.")
-                        add_programme(root, ch_id, morning_end, m_start, "Amazon Prime Video - Intrattenimento", "Show, film e programmi in onda sulla piattaforma.")
+                        add_programme(
+                            root,
+                            ch_id,
+                            day_start,
+                            morning_end,
+                            "Amazon Prime Video - Serie e Cinema",
+                            "Panoramica delle produzioni originali e cataloghi in streaming.",
+                        )
+                        add_programme(
+                            root,
+                            ch_id,
+                            morning_end,
+                            m_start,
+                            "Amazon Prime Video - Intrattenimento",
+                            "Show, film e programmi in onda sulla piattaforma.",
+                        )
                     elif m_start > day_start:
-                        add_programme(root, ch_id, day_start, m_start, "Amazon Prime Video - Programmazione Prime", "Film, serie TV ed eventi in streaming esclusivo.")
+                        add_programme(
+                            root,
+                            ch_id,
+                            day_start,
+                            m_start,
+                            "Amazon Prime Video - Programmazione Prime",
+                            "Film, serie TV ed eventi in streaming esclusivo.",
+                        )
 
                     add_programme(root, ch_id, m_start, m_stop, m_title, m_desc)
 
                     if day_end > m_stop:
-                        add_programme(root, ch_id, m_stop, day_end, "Amazon Prime Video - Serata Prime", "Cinema in prima serata e grandi eventi sportivi in esclusiva.")
+                        add_programme(
+                            root,
+                            ch_id,
+                            m_stop,
+                            day_end,
+                            "Amazon Prime Video - Serata Prime",
+                            "Cinema in prima serata e grandi eventi sportivi in esclusiva.",
+                        )
                 else:
                     slots = [
                         ("00:00", "06:00", "Amazon Prime Video - Contenuti On Demand", "Film, serie TV ed eventi in streaming esclusivo."),
                         ("06:00", "14:00", "Amazon Prime Video - Serie e Cinema", "Panoramica delle produzioni originali e cataloghi in streaming."),
                         ("14:00", "20:00", "Amazon Prime Video - Intrattenimento", "Show, film e programmi in onda sulla piattaforma."),
-                        ("20:00", "23:59", "Amazon Prime Video - Serata Prime", "Cinema in prima serata e grandi eventi sportivi in esclusiva.")
+                        ("20:00", "23:59", "Amazon Prime Video - Serata Prime", "Cinema in prima serata e grandi eventi sportivi in esclusiva."),
                     ]
                     for start_h, stop_h, title, desc in slots:
                         start_dt = datetime.strptime(f"{date_str} {start_h}", "%Y-%m-%d %H:%M")
-                        stop_dt = datetime.strptime(f"{date_str} {stop_h}", "%Y-%m-%d %H:%M") if stop_h != "23:59" else base_date.replace(hour=23, minute=59, second=59)
+                        stop_dt = (
+                            datetime.strptime(f"{date_str} {stop_h}", "%Y-%m-%d %H:%M")
+                            if stop_h != "23:59"
+                            else base_date.replace(hour=23, minute=59, second=59)
+                        )
                         add_programme(root, ch_id, start_dt, stop_dt, title, desc)
 
-    # Salvataggio file XML finale
     tree = ET.ElementTree(root)
     tree.write("epg.xml", encoding="utf-8", xml_declaration=True)
     print("File epg.xml generato con successo!")
