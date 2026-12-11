@@ -50,10 +50,8 @@ def build_dot_variant(ch_id):
     parts = ch_id.rsplit(".", 1)
     base, tld = parts[0], parts[1]
     if "." in base:
-        # Ha già punti nel nome (es. Canale.5) -> prova anche senza punti interni
         return f"{base.replace('.', '')}.{tld}"
     else:
-        # Senza punti interni (es. Canale5) -> prova anche separando lettere e numeri (Canale.5)
         dotted = re.sub(r"([a-zA-Z]+)([0-9]+)", r"\1.\2", base)
         if dotted != base:
             return f"{dotted}.{tld}"
@@ -120,9 +118,7 @@ def generate_epg():
     source_id_to_canonical = {}
     # Mappa ID canonico -> eventuale variante con/senza punto (es. Canale5.it <-> Canale.5.it)
     canonical_to_variant = {}
-    # Traccia gli ID/nomi normalizzati che hanno già ricevuto programmi dalle sorgenti esterne
-    external_prog_channels = set()
-    # Conta i programmi reali ricevuti per ciascun ID normalizzato
+    # Conta i programmi reali ricevuti per ciascun ID/nome normalizzato
     external_prog_counts = {}
 
     # 1 e 2. Caricamento automatico di TUTTI i canali e programmi da tutte le sorgenti
@@ -145,7 +141,6 @@ def generate_epg():
                 if not raw_ch_id and not norm_key:
                     continue
 
-                # Determina l'ID canonico del canale
                 if norm_key and norm_key in norm_to_canonical_id:
                     canonical_id = norm_to_canonical_id[norm_key]
                 else:
@@ -160,7 +155,6 @@ def generate_epg():
                         source_id_to_canonical[variant_id.lower()] = canonical_id
                         canonical_to_variant[canonical_id] = variant_id
 
-                # Registra anche eventuali varianti del nome normalizzato verso lo stesso ID canonico
                 for dn in display_names:
                     dn_norm = normalize_name(dn)
                     if dn_norm and dn_norm not in norm_to_canonical_id:
@@ -178,7 +172,6 @@ def generate_epg():
                         dn_elem.text = canonical_id
                     root.append(ch_copy)
 
-                # Aggiunge anche l'eventuale variante con/senza punto (es. Canale.5.it / Canale5.it)
                 variant_id = canonical_to_variant.get(canonical_id)
                 if variant_id and variant_id.lower() not in seen_channels:
                     seen_channels.add(variant_id.lower())
@@ -195,18 +188,15 @@ def generate_epg():
                     raw_ref.lower(),
                     norm_to_canonical_id.get(normalize_name(raw_ref), raw_ref)
                 )
-                external_prog_channels.add(canonical_ref.lower())
-                external_prog_channels.add(raw_ref.lower())
                 norm_ref = normalize_name(canonical_ref)
                 norm_raw = normalize_name(raw_ref)
-                for k in (norm_ref, norm_raw):
-                    if k:
-                        external_prog_channels.add(k)
-                        external_prog_counts[k] = external_prog_counts.get(k, 0) + 1
+
+                for key in (canonical_ref.lower(), raw_ref.lower(), norm_ref, norm_raw):
+                    if key:
+                        external_prog_counts[key] = external_prog_counts.get(key, 0) + 1
 
                 root.append(clone_programme_for_channel(programme, canonical_ref))
 
-                # Se esiste una variante con/senza punto per questo canale, clona il programma anche lì
                 variant_id = canonical_to_variant.get(canonical_ref) or build_dot_variant(canonical_ref)
                 if variant_id and variant_id.lower() != canonical_ref.lower():
                     if variant_id.lower() not in seen_channels:
@@ -228,7 +218,16 @@ def generate_epg():
             if not p_ch or p_ch.lower() == target_id.lower():
                 continue
             p_norm = normalize_name(p_ch)
-            if p_norm in alias_set or any(a in p_norm for a in alias_set if len(a) >= 6):
+            is_match = (
+                p_norm in alias_set
+                or any(a in p_norm for a in alias_set if len(a) >= 6)
+                or (
+                    target_id == "SkySportFootball.uk"
+                    and "skysport" in p_norm
+                    and "football" in p_norm
+                )
+            )
+            if is_match:
                 matched_progs.append(p)
 
         if matched_progs:
@@ -239,11 +238,9 @@ def generate_epg():
                 root.append(t_ch)
             for mp in matched_progs:
                 root.append(clone_programme_for_channel(mp, target_id))
-            external_prog_channels.add(target_id.lower())
-            external_prog_channels.add(normalize_name(target_id))
-            external_prog_counts[normalize_name(target_id)] = (
-                external_prog_counts.get(normalize_name(target_id), 0) + len(matched_progs)
-            )
+            for k in (target_id.lower(), normalize_name(target_id)):
+                if k:
+                    external_prog_counts[k] = external_prog_counts.get(k, 0) + len(matched_progs)
 
     # 3. CANALI SPECIALI, LOCALI E SKY PRIMAFILA (Vetrina + Da 1 a 18 + 4K)
     channels_data = {
@@ -434,8 +431,8 @@ def generate_epg():
             display_name = ET.SubElement(ch_elem, "display-name", attrib={"lang": "it"})
             display_name.text = data["name"]
 
-        # Aggiunta programmi ciclici per i canali standard (Man-Ga, Top Calcio, Canale 21)
-        # solo se non sono già presenti programmi utili dalle sorgenti esterne
+        # Usa la guida originale esterna se disponibile con programmi sufficienti,
+        # altrimenti applica la guida fissa predefinita
         if "shows" in data:
             mapped_id = norm_to_canonical_id.get(normalize_name(data["name"]), ch_id).lower()
             ext_count = max(
@@ -473,7 +470,6 @@ def generate_epg():
                 {"date": "2026-12-09", "time": "19:30", "title": "UEFA Champions League: Borussia Dortmund vs Inter", "desc": "Diretta esclusiva in streaming su Amazon Prime Video."}
             ]
 
-            # Mappa partite per data YYYY-MM-DD (attive appena presenti nella lista)
             matches_by_date = {}
             for match in prime_matches:
                 match_start = datetime.strptime(f"{match['date']} {match['time']}", "%Y-%m-%d %H:%M")
@@ -490,21 +486,17 @@ def generate_epg():
                     day_end = base_date.replace(hour=23, minute=59, second=59)
                     morning_end = base_date.replace(hour=14, minute=0, second=0)
 
-                    # Blocco notte/mattina/primo pomeriggio fino all'inizio della partita
                     if m_start > morning_end:
                         add_programme(root, ch_id, day_start, morning_end, "Amazon Prime Video - Serie e Cinema", "Panoramica delle produzioni originali e cataloghi in streaming.")
                         add_programme(root, ch_id, morning_end, m_start, "Amazon Prime Video - Intrattenimento", "Show, film e programmi in onda sulla piattaforma.")
                     elif m_start > day_start:
                         add_programme(root, ch_id, day_start, m_start, "Amazon Prime Video - Programmazione Prime", "Film, serie TV ed eventi in streaming esclusivo.")
 
-                    # Evento partita
                     add_programme(root, ch_id, m_start, m_stop, m_title, m_desc)
 
-                    # Blocco post-partita fino a fine giornata
                     if day_end > m_stop:
                         add_programme(root, ch_id, m_stop, day_end, "Amazon Prime Video - Serata Prime", "Cinema in prima serata e grandi eventi sportivi in esclusiva.")
                 else:
-                    # Giorno normale senza evento sportivo: mantiene i blocchi EPG standard
                     slots = [
                         ("00:00", "06:00", "Amazon Prime Video - Contenuti On Demand", "Film, serie TV ed eventi in streaming esclusivo."),
                         ("06:00", "14:00", "Amazon Prime Video - Serie e Cinema", "Panoramica delle produzioni originali e cataloghi in streaming."),
