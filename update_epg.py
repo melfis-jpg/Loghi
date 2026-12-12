@@ -21,7 +21,7 @@ EPG_SOURCES = [
 
 KEEP_DAYS_BACK = 0
 KEEP_DAYS_FORWARD = 1
-MAX_PROGS_PER_CHANNEL = 12
+MAX_PROGS_PER_CHANNEL = 24
 MAX_SKY_UK_PROGS = 60
 MAX_FILE_SIZE_MB = 25.0
 
@@ -33,7 +33,7 @@ def normalize_name(text):
     if not text:
         return ""
     text = str(text).lower().strip()
-    text = re.sub(r"\.(it|uk|ch|de|fr|es|us)$", "", text)
+    text = re.sub(r"\.(it|uk|ch|de|fr|es|us|be)$", "", text)
     text = re.sub(r"\b(hd|fhd|uhd|4k|sd|plus|\+|it|ita)\b", "", text)
     text = re.sub(r"[^a-z0-9]+", "", text)
     return text
@@ -312,96 +312,24 @@ def generate_epg():
             "movie": "Vetrina Sky Primafila - Lista film in primo piano",
             "desc": "Panoramica completa delle prime visioni e dei titoli in programmazione su Sky Primafila.",
         },
-        "Primafila1HD.it": {
-            "name": "PRIMAFILA 1",
-            "movie": "BLACK PHONE 2 2025",
-            "desc": "Sky Primafila Premiere 1 HD - Prima visione cinematografica.",
-        },
-        "Primafila2HD.it": {
-            "name": "PRIMAFILA 2",
-            "movie": "SUPERMAN 2025",
-            "desc": "Sky Primafila Premiere 2 HD - Prima visione cinematografica.",
-        },
-        "Primafila3HD.it": {
-            "name": "PRIMAFILA 3",
-            "movie": "MISSION IMPOSSIBLE 2025",
-            "desc": "Sky Primafila Premiere 3 HD - Prima visione cinematografica.",
-        },
-        "Primafila4HD.it": {
-            "name": "PRIMAFILA 4",
-            "movie": "WEAPONS 2025",
-            "desc": "Sky Primafila Premiere 4 HD - Prima visione cinematografica.",
-        },
-        "Primafila5HD.it": {
-            "name": "PRIMAFILA 5",
-            "movie": "TROLL 2025",
-            "desc": "Sky Primafila Premiere 5 HD - Prima visione cinematografica.",
-        },
-        "Primafila6.it": {
-            "name": "PRIMAFILA 6",
-            "movie": "E COLPA NOSTRA 2025",
-            "desc": "Sky Primafila Premiere 6 HD - Prima visione cinematografica.",
-        },
-        "Primafila7.it": {
-            "name": "PRIMAFILA 7",
-            "movie": "LILO E STITCH 2025",
-            "desc": "Sky Primafila Premiere 7 HD - Prima visione cinematografica.",
-        },
-        "Primafila8.it": {
-            "name": "PRIMAFILA 8",
-            "movie": "NOBODY 2 2025",
-            "desc": "Sky Primafila Premiere 8 HD - Prima visione cinematografica.",
-        },
-        "Primafila9.it": {
-            "name": "PRIMAFILA 9",
-            "movie": "JURASSIC WORLD 2025",
-            "desc": "Sky Primafila Premiere 9 HD - Prima visione cinematografica.",
-        },
-        "Primafila10.it": {
-            "name": "PRIMAFILA 10",
-            "movie": "THE CONJURING IL RITO 2025",
-            "desc": "Sky Primafila Premiere 10 HD - Prima visione cinematografica.",
-        },
-        "Primafila11.it": {
-            "name": "PRIMAFILA 11",
-            "movie": "LILO E STITCH 2025",
-            "desc": "Sky Primafila 11 - Film in programmazione continuativa.",
-        },
-        "Primafila12.it": {
-            "name": "PRIMAFILA 12",
-            "movie": "LILO E STITCH 2025",
-            "desc": "Sky Primafila 12 - Film in programmazione continuativa.",
-        },
-        "Primafila13.it": {
-            "name": "PRIMAFILA 13",
-            "movie": "LILO E STITCH 2025",
-            "desc": "Sky Primafila 13 - Film in programmazione continuativa.",
-        },
-        "Primafila14.it": {
-            "name": "PRIMAFILA 14",
-            "movie": "TROLL 2 2025",
-            "desc": "Sky Primafila 14 - Film in programmazione continuativa.",
-        },
-        "Primafila15.it": {
-            "name": "PRIMAFILA 15",
-            "movie": "TROLL 2 2025",
-            "desc": "Sky Primafila 15 - Film in programmazione continuativa.",
-        },
-        "Primafila16.it": {
-            "name": "PRIMAFILA 16",
-            "movie": "TROLL 2 2025",
-            "desc": "Sky Primafila 16 - Film in programmazione continuativa.",
-        },
-        "Primafila17.it": {
-            "name": "PRIMAFILA 17",
-            "movie": "TROLL 2 2025",
-            "desc": "Sky Primafila 17 - Film in programmazione continuativa.",
-        },
-        "Primafila18.it": {
-            "name": "PRIMAFILA 18",
-            "movie": "TROLL 2 2025",
-            "desc": "Sky Primafila 18 - Film in programmazione continuativa.",
-        },
+        "Primafila1HD.it": {"name": "PRIMAFILA 1", "movie": "BLACK PHONE 2 2025", "desc": "Sky Primafila Premiere 1 HD - Prima visione cinematografica."},
+        "Primafila2HD.it": {"name": "PRIMAFILA 2", "movie": "SUPERMAN 2025", "desc": "Sky Primafila Premiere 2 HD - Prima visione cinematografica."},
+        "Primafila3HD.it": {"name": "PRIMAFILA 3", "movie": "MISSION IMPOSSIBLE 2025", "desc": "Sky Primafila Premiere 3 HD - Prima visione cinematografica."},
+        "Primafila4HD.it": {"name": "PRIMAFILA 4", "movie": "WEAPONS 2025", "desc": "Sky Primafila Premiere 4 HD - Prima visione cinematografica."},
+        "Primafila5HD.it": {"name": "PRIMAFILA 5", "movie": "TROLL 2025", "desc": "Sky Primafila Premiere 5 HD - Prima visione cinematografica."},
+        "Primafila6.it": {"name": "PRIMAFILA 6", "movie": "E COLPA NOSTRA 2025", "desc": "Sky Primafila Premiere 6 HD - Prima visione cinematografica."},
+        "Primafila7.it": {"name": "PRIMAFILA 7", "movie": "LILO E STITCH 2025", "desc": "Sky Primafila Premiere 7 HD - Prima visione cinematografica."},
+        "Primafila8.it": {"name": "PRIMAFILA 8", "movie": "NOBODY 2 2025", "desc": "Sky Primafila Premiere 8 HD - Prima visione cinematografica."},
+        "Primafila9.it": {"name": "PRIMAFILA 9", "movie": "JURASSIC WORLD 2025", "desc": "Sky Primafila Premiere 9 HD - Prima visione cinematografica."},
+        "Primafila10.it": {"name": "PRIMAFILA 10", "movie": "THE CONJURING IL RITO 2025", "desc": "Sky Primafila Premiere 10 HD - Prima visione cinematografica."},
+        "Primafila11.it": {"name": "PRIMAFILA 11", "movie": "LILO E STITCH 2025", "desc": "Sky Primafila 11 - Film in programmazione continuativa."},
+        "Primafila12.it": {"name": "PRIMAFILA 12", "movie": "LILO E STITCH 2025", "desc": "Sky Primafila 12 - Film in programmazione continuativa."},
+        "Primafila13.it": {"name": "PRIMAFILA 13", "movie": "LILO E STITCH 2025", "desc": "Sky Primafila 13 - Film in programmazione continuativa."},
+        "Primafila14.it": {"name": "PRIMAFILA 14", "movie": "TROLL 2 2025", "desc": "Sky Primafila 14 - Film in programmazione continuativa."},
+        "Primafila15.it": {"name": "PRIMAFILA 15", "movie": "TROLL 2 2025", "desc": "Sky Primafila 15 - Film in programmazione continuativa."},
+        "Primafila16.it": {"name": "PRIMAFILA 16", "movie": "TROLL 2 2025", "desc": "Sky Primafila 16 - Film in programmazione continuativa."},
+        "Primafila17.it": {"name": "PRIMAFILA 17", "movie": "TROLL 2 2025", "desc": "Sky Primafila 17 - Film in programmazione continuativa."},
+        "Primafila18.it": {"name": "PRIMAFILA 18", "movie": "TROLL 2 2025", "desc": "Sky Primafila 18 - Film in programmazione continuativa."},
         "Primafila-4k.it": {
             "name": "Vetrina Sky Primafila 4k",
             "movie": "Vetrina Sky Primafila - Lista film in primo piano",
@@ -493,7 +421,6 @@ def generate_epg():
         if data.get("is_prime"):
             append_prime_schedule(root, ch_id, now)
 
-    # Inserisce prima i programmi di SkySportsFootball.uk così non vengono mai tagliati dal limite MB
     for p in sky_uk_progs:
         root.append(p)
     for p in other_progs:
@@ -506,7 +433,6 @@ def generate_epg():
         if (last_prog.get("channel") or "").strip().lower() != SKY_UK_ID.lower():
             root.remove(last_prog)
         else:
-            # Cerca il primo programma non-SkyUK partendo dalla fine
             removed = False
             for idx in range(len(all_progs) - 1, -1, -1):
                 cand = all_progs[idx]
