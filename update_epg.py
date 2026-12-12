@@ -22,6 +22,7 @@ EPG_SOURCES = [
 KEEP_DAYS_BACK = 0
 KEEP_DAYS_FORWARD = 1
 MAX_PROGS_PER_CHANNEL = 12
+MAX_SKY_UK_PROGS = 60
 MAX_FILE_SIZE_MB = 25.0
 
 SKY_UK_ID = "SkySportsFootball.uk"
@@ -176,12 +177,14 @@ def generate_epg():
     root = ET.Element("tv", attrib={"generator-info-name": "Ultimate-Hybrid-EPG"})
     now = datetime.now()
     min_dt = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=KEEP_DAYS_BACK)
-    max_dt = now.replace(hour=23, minute=59, second=59, microsecond=0) + timedelta(days=KEEP_DAYS_FORWARD)
+    max_dt = now.replace(hour=23, minute=59, second=59, microsecond=0) + timedelta(days=KEEP_DAYS_FORWARD + 1)
 
     seen_channels = set()
     norm_to_canonical_id = {}
     source_id_to_canonical = {}
     per_channel_kept = {}
+    sky_uk_progs = []
+    other_progs = []
 
     for url in EPG_SOURCES:
         source = download_and_parse_xml(url)
@@ -247,6 +250,12 @@ def generate_epg():
                 raw_ref = (programme.get("channel") or "").strip()
                 if not raw_ref:
                     continue
+
+                if raw_ref.lower() == SKY_UK_ID.lower():
+                    if len(sky_uk_progs) < MAX_SKY_UK_PROGS:
+                        sky_uk_progs.append(clone_programme(programme, SKY_UK_ID))
+                    continue
+
                 canonical_ref = source_id_to_canonical.get(
                     raw_ref.lower(),
                     norm_to_canonical_id.get(normalize_name(raw_ref), raw_ref),
@@ -256,9 +265,11 @@ def generate_epg():
                 if kept >= MAX_PROGS_PER_CHANNEL:
                     continue
                 per_channel_kept[c_key] = kept + 1
-                root.append(clone_programme(programme, canonical_ref))
+                other_progs.append(clone_programme(programme, canonical_ref))
         except Exception as e:
             print(f"Errore filtraggio sorgente {url}: {e}")
+
+    print(f"Programmi raccolti per {SKY_UK_ID}: {len(sky_uk_progs)}")
 
     channels_data = {
         "man-ga.it": {
@@ -482,11 +493,30 @@ def generate_epg():
         if data.get("is_prime"):
             append_prime_schedule(root, ch_id, now)
 
+    # Inserisce prima i programmi di SkySportsFootball.uk così non vengono mai tagliati dal limite MB
+    for p in sky_uk_progs:
+        root.append(p)
+    for p in other_progs:
+        root.append(p)
+
     max_bytes = int(MAX_FILE_SIZE_MB * 1024 * 1024)
     all_progs = root.findall("programme")
     while len(ET.tostring(root, encoding="utf-8")) > max_bytes and len(all_progs) > 100:
         last_prog = all_progs.pop()
-        root.remove(last_prog)
+        if (last_prog.get("channel") or "").strip().lower() != SKY_UK_ID.lower():
+            root.remove(last_prog)
+        else:
+            # Cerca il primo programma non-SkyUK partendo dalla fine
+            removed = False
+            for idx in range(len(all_progs) - 1, -1, -1):
+                cand = all_progs[idx]
+                if (cand.get("channel") or "").strip().lower() != SKY_UK_ID.lower():
+                    all_progs.pop(idx)
+                    root.remove(cand)
+                    removed = True
+                    break
+            if not removed:
+                break
 
     tree = ET.ElementTree(root)
     tree.write("epg.xml", encoding="utf-8", xml_declaration=True)
