@@ -21,7 +21,7 @@ EPG_SOURCES = [
 
 KEEP_DAYS_BACK = 0
 KEEP_DAYS_FORWARD = 1
-MAX_PROGS_PER_CHANNEL = 24
+MAX_PROGS_PER_CHANNEL = 15
 MAX_SKY_UK_PROGS = 60
 MAX_FILE_SIZE_MB = 25.0
 
@@ -61,7 +61,7 @@ def is_programme_in_window(programme, min_dt, max_dt):
     return effective_stop >= min_dt and effective_start <= max_dt
 
 
-def download_and_parse_xml(url, timeout=30):
+def download_and_parse_xml(url, timeout=15):
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=timeout) as response:
@@ -427,22 +427,21 @@ def generate_epg():
         root.append(p)
 
     max_bytes = int(MAX_FILE_SIZE_MB * 1024 * 1024)
-    all_progs = root.findall("programme")
-    while len(ET.tostring(root, encoding="utf-8")) > max_bytes and len(all_progs) > 100:
-        last_prog = all_progs.pop()
-        if (last_prog.get("channel") or "").strip().lower() != SKY_UK_ID.lower():
-            root.remove(last_prog)
-        else:
-            removed = False
-            for idx in range(len(all_progs) - 1, -1, -1):
-                cand = all_progs[idx]
-                if (cand.get("channel") or "").strip().lower() != SKY_UK_ID.lower():
-                    all_progs.pop(idx)
-                    root.remove(cand)
-                    removed = True
+    batch_size = 200
+    while len(ET.tostring(root, encoding="utf-8")) > max_bytes:
+        all_progs = root.findall("programme")
+        if len(all_progs) <= 100:
+            break
+        removed_in_batch = 0
+        for idx in range(len(all_progs) - 1, -1, -1):
+            cand = all_progs[idx]
+            if (cand.get("channel") or "").strip().lower() != SKY_UK_ID.lower():
+                root.remove(cand)
+                removed_in_batch += 1
+                if removed_in_batch >= batch_size:
                     break
-            if not removed:
-                break
+        if removed_in_batch == 0:
+            break
 
     tree = ET.ElementTree(root)
     tree.write("epg.xml", encoding="utf-8", xml_declaration=True)
