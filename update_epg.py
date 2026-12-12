@@ -118,29 +118,6 @@ def clone_programme(programme, target_ch_id):
     return prog_copy
 
 
-def ensure_sky_uk_channel(root, seen_channels):
-    """Garantisce il blocco <channel id="SkySportsFootball.uk"> con icona open-epg."""
-    existing = None
-    for ch in root.findall("channel"):
-        if (ch.get("id") or "").strip().lower() == SKY_UK_ID.lower():
-            existing = ch
-            break
-
-    if existing is None:
-        ch_elem = ET.SubElement(root, "channel", attrib={"id": SKY_UK_ID})
-    else:
-        ch_elem = existing
-        ch_elem.set("id", SKY_UK_ID)
-        for child in list(ch_elem):
-            ch_elem.remove(child)
-
-    dn_elem = ET.SubElement(ch_elem, "display-name")
-    dn_elem.text = "Sky Sports Football.uk"
-    icon_elem = ET.SubElement(ch_elem, "icon", attrib={"src": SKY_UK_ICON})
-    _ = icon_elem
-    seen_channels.add(SKY_UK_ID.lower())
-
-
 def append_prime_schedule(root, ch_id, now):
     prime_matches = [
         {"date": "2026-11-25", "time": "19:30", "title": "UEFA Champions League: PSG vs Roma", "desc": "Diretta esclusiva in streaming su Amazon Prime Video."},
@@ -206,11 +183,6 @@ def generate_epg():
     source_id_to_canonical = {}
     per_channel_kept = {}
 
-    # Riserva subito l'ID canonico per SkySportsFootball.uk
-    norm_to_canonical_id[normalize_name(SKY_UK_ID)] = SKY_UK_ID
-    source_id_to_canonical[SKY_UK_ID.lower()] = SKY_UK_ID
-    ensure_sky_uk_channel(root, seen_channels)
-
     for url in EPG_SOURCES:
         source = download_and_parse_xml(url)
         if source is None:
@@ -230,9 +202,17 @@ def generate_epg():
                 if not raw_ch_id and not norm_key:
                     continue
 
-                if raw_ch_id.lower() == SKY_UK_ID.lower() or norm_key == normalize_name(SKY_UK_ID):
-                    if raw_ch_id:
-                        source_id_to_canonical[raw_ch_id.lower()] = SKY_UK_ID
+                if raw_ch_id.lower() == SKY_UK_ID.lower():
+                    canonical_id = SKY_UK_ID
+                    source_id_to_canonical[raw_ch_id.lower()] = SKY_UK_ID
+                    if canonical_id.lower() not in seen_channels:
+                        seen_channels.add(canonical_id.lower())
+                        ch_copy = ET.SubElement(root, "channel", attrib={"id": canonical_id})
+                        dn_elem = ET.SubElement(ch_copy, "display-name")
+                        dn_elem.text = display_names[0] if display_names else "Sky Sports Football.uk"
+                        icon_elem = channel.find("icon")
+                        icon_src = (icon_elem.get("src") if icon_elem is not None else "") or SKY_UK_ICON
+                        ET.SubElement(ch_copy, "icon", attrib={"src": icon_src})
                     continue
 
                 if norm_key and norm_key in norm_to_canonical_id:
@@ -279,8 +259,6 @@ def generate_epg():
                 root.append(clone_programme(programme, canonical_ref))
         except Exception as e:
             print(f"Errore filtraggio sorgente {url}: {e}")
-
-    ensure_sky_uk_channel(root, seen_channels)
 
     channels_data = {
         "man-ga.it": {
