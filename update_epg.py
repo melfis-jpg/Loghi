@@ -278,7 +278,6 @@ def generate_epg():
     sky_uk_progs = []
     other_progs = []
 
-    # 1) Lista bianca esclusiva per SkySportsFootball.uk dal feed UK
     uk_source = download_and_parse_xml(SKY_UK_SOURCE)
     if uk_source is not None:
         try:
@@ -298,7 +297,6 @@ def generate_epg():
         except Exception as e:
             print(f"Errore filtraggio sorgente UK {SKY_UK_SOURCE}: {e}")
 
-    # 2) Fonte principale IT completa
     primary_it = download_and_parse_xml(PRIMARY_IT_SOURCE)
     if primary_it is not None:
         try:
@@ -318,7 +316,6 @@ def generate_epg():
         except Exception as e:
             print(f"Errore filtraggio sorgente IT principale {PRIMARY_IT_SOURCE}: {e}")
 
-    # 3) Rimanenze dalle altre fonti secondarie
     for url in SECONDARY_EPG_SOURCES:
         source = download_and_parse_xml(url)
         if source is None:
@@ -342,17 +339,7 @@ def generate_epg():
 
     print(f"Programmi raccolti per {SKY_UK_ID}: {len(sky_uk_progs)}")
 
-    # 4) Canali fissi e fallback dedicati
     channels_data = {
-        "Bernard.it": {
-            "name": "Bernard",
-            "shows": [
-                ("Bernard - Episodi Classici", "Le avventure comiche dell'orso polare più sbadato della TV."),
-                ("Bernard - Sport & Avventura", "Gaffe e situazioni esilaranti con Bernard e i suoi amici."),
-                ("Bernard - Vacanze & Imprevisti", "Viaggi e imprevisti sempre fuori controllo per l'orso Bernard."),
-                ("Bernard - Maratona Animazione", "Selezione di episodi d'animazione per tutta la famiglia."),
-            ],
-        },
         "man-ga.it": {
             "name": "Man-Ga",
             "shows": [
