@@ -5,9 +5,10 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 
-EPG_SOURCES = [
-    "https://www.open-epg.com/files/unitedkingdom.xml.gz",
-    "https://iptv-epg.org/files/epg-it.xml.gz",
+SKY_UK_SOURCE = "https://www.open-epg.com/files/unitedkingdom.xml.gz"
+PRIMARY_IT_SOURCE = "https://iptv-epg.org/files/epg-it.xml.gz"
+
+SECONDARY_EPG_SOURCES = [
     "https://epgshare01.online/epgshare01/epg_ripper_IT1.xml.gz",
     "https://raw.githubusercontent.com/matthuisman/i.mjh.nz/refs/heads/master/SamsungTVPlus/it.xml",
     "https://raw.githubusercontent.com/matthuisman/i.mjh.nz/refs/heads/master/PlutoTV/it.xml",
@@ -173,6 +174,97 @@ def append_prime_schedule(root, ch_id, now):
                     add_programme(root, ch_id, start_dt, stop_dt, title, desc)
 
 
+def ingest_source(
+    source,
+    root,
+    seen_channels,
+    norm_to_canonical_id,
+    source_id_to_canonical,
+    per_channel_kept,
+    sky_uk_progs,
+    other_progs,
+    min_dt,
+    max_dt,
+    allow_sky_uk=False,
+):
+    for channel in source.findall("channel"):
+        raw_ch_id = (channel.get("id") or "").strip()
+        display_names = [
+            (dn.text or "").strip()
+            for dn in channel.findall("display-name")
+            if (dn.text or "").strip()
+        ]
+        fallback_label = display_names[0] if display_names else raw_ch_id
+        norm_key = normalize_name(fallback_label) or normalize_name(raw_ch_id)
+
+        if not raw_ch_id and not norm_key:
+            continue
+
+        if raw_ch_id.lower() == SKY_UK_ID.lower():
+            if not allow_sky_uk:
+                continue
+            canonical_id = SKY_UK_ID
+            source_id_to_canonical[raw_ch_id.lower()] = SKY_UK_ID
+            if canonical_id.lower() not in seen_channels:
+                seen_channels.add(canonical_id.lower())
+                ch_copy = ET.SubElement(root, "channel", attrib={"id": canonical_id})
+                dn_elem = ET.SubElement(ch_copy, "display-name")
+                dn_elem.text = display_names[0] if display_names else "Sky Sports Football.uk"
+                icon_elem = channel.find("icon")
+                icon_src = (icon_elem.get("src") if icon_elem is not None else "") or SKY_UK_ICON
+                ET.SubElement(ch_copy, "icon", attrib={"src": icon_src})
+            continue
+
+        if norm_key and norm_key in norm_to_canonical_id:
+            canonical_id = norm_to_canonical_id[norm_key]
+        else:
+            canonical_id = raw_ch_id if raw_ch_id else f"auto_{norm_key}.it"
+            if norm_key:
+                norm_to_canonical_id[norm_key] = canonical_id
+
+        if raw_ch_id:
+            source_id_to_canonical[raw_ch_id.lower()] = canonical_id
+
+        for dn in display_names:
+            dn_norm = normalize_name(dn)
+            if dn_norm and dn_norm not in norm_to_canonical_id:
+                norm_to_canonical_id[dn_norm] = canonical_id
+
+        if canonical_id.lower() not in seen_channels:
+            seen_channels.add(canonical_id.lower())
+            ch_copy = ET.SubElement(root, "channel", attrib={"id": canonical_id})
+            if display_names:
+                for dn_text in display_names[:2]:
+                    dn_elem = ET.SubElement(ch_copy, "display-name")
+                    dn_elem.text = dn_text
+            else:
+                dn_elem = ET.SubElement(ch_copy, "display-name")
+                dn_elem.text = canonical_id
+
+    for programme in source.findall("programme"):
+        if not is_programme_in_window(programme, min_dt, max_dt):
+            continue
+        raw_ref = (programme.get("channel") or "").strip()
+        if not raw_ref:
+            continue
+
+        if raw_ref.lower() == SKY_UK_ID.lower():
+            if allow_sky_uk and len(sky_uk_progs) < MAX_SKY_UK_PROGS:
+                sky_uk_progs.append(clone_programme(programme, SKY_UK_ID))
+            continue
+
+        canonical_ref = source_id_to_canonical.get(
+            raw_ref.lower(),
+            norm_to_canonical_id.get(normalize_name(raw_ref), raw_ref),
+        )
+        c_key = canonical_ref.lower()
+        kept = per_channel_kept.get(c_key, 0)
+        if kept >= MAX_PROGS_PER_CHANNEL:
+            continue
+        per_channel_kept[c_key] = kept + 1
+        other_progs.append(clone_programme(programme, canonical_ref))
+
+
 def generate_epg():
     root = ET.Element("tv", attrib={"generator-info-name": "Ultimate-Hybrid-EPG"})
     now = datetime.now()
@@ -186,92 +278,81 @@ def generate_epg():
     sky_uk_progs = []
     other_progs = []
 
-    for url in EPG_SOURCES:
+    # 1) Lista bianca esclusiva per SkySportsFootball.uk dal feed UK
+    uk_source = download_and_parse_xml(SKY_UK_SOURCE)
+    if uk_source is not None:
+        try:
+            ingest_source(
+                uk_source,
+                root,
+                seen_channels,
+                norm_to_canonical_id,
+                source_id_to_canonical,
+                per_channel_kept,
+                sky_uk_progs,
+                other_progs,
+                min_dt,
+                max_dt,
+                allow_sky_uk=True,
+            )
+        except Exception as e:
+            print(f"Errore filtraggio sorgente UK {SKY_UK_SOURCE}: {e}")
+
+    # 2) Fonte principale IT completa
+    primary_it = download_and_parse_xml(PRIMARY_IT_SOURCE)
+    if primary_it is not None:
+        try:
+            ingest_source(
+                primary_it,
+                root,
+                seen_channels,
+                norm_to_canonical_id,
+                source_id_to_canonical,
+                per_channel_kept,
+                sky_uk_progs,
+                other_progs,
+                min_dt,
+                max_dt,
+                allow_sky_uk=False,
+            )
+        except Exception as e:
+            print(f"Errore filtraggio sorgente IT principale {PRIMARY_IT_SOURCE}: {e}")
+
+    # 3) Rimanenze dalle altre fonti secondarie
+    for url in SECONDARY_EPG_SOURCES:
         source = download_and_parse_xml(url)
         if source is None:
             continue
-
         try:
-            for channel in source.findall("channel"):
-                raw_ch_id = (channel.get("id") or "").strip()
-                display_names = [
-                    (dn.text or "").strip()
-                    for dn in channel.findall("display-name")
-                    if (dn.text or "").strip()
-                ]
-                fallback_label = display_names[0] if display_names else raw_ch_id
-                norm_key = normalize_name(fallback_label) or normalize_name(raw_ch_id)
-
-                if not raw_ch_id and not norm_key:
-                    continue
-
-                if raw_ch_id.lower() == SKY_UK_ID.lower():
-                    canonical_id = SKY_UK_ID
-                    source_id_to_canonical[raw_ch_id.lower()] = SKY_UK_ID
-                    if canonical_id.lower() not in seen_channels:
-                        seen_channels.add(canonical_id.lower())
-                        ch_copy = ET.SubElement(root, "channel", attrib={"id": canonical_id})
-                        dn_elem = ET.SubElement(ch_copy, "display-name")
-                        dn_elem.text = display_names[0] if display_names else "Sky Sports Football.uk"
-                        icon_elem = channel.find("icon")
-                        icon_src = (icon_elem.get("src") if icon_elem is not None else "") or SKY_UK_ICON
-                        ET.SubElement(ch_copy, "icon", attrib={"src": icon_src})
-                    continue
-
-                if norm_key and norm_key in norm_to_canonical_id:
-                    canonical_id = norm_to_canonical_id[norm_key]
-                else:
-                    canonical_id = raw_ch_id if raw_ch_id else f"auto_{norm_key}.it"
-                    if norm_key:
-                        norm_to_canonical_id[norm_key] = canonical_id
-
-                if raw_ch_id:
-                    source_id_to_canonical[raw_ch_id.lower()] = canonical_id
-
-                for dn in display_names:
-                    dn_norm = normalize_name(dn)
-                    if dn_norm and dn_norm not in norm_to_canonical_id:
-                        norm_to_canonical_id[dn_norm] = canonical_id
-
-                if canonical_id.lower() not in seen_channels:
-                    seen_channels.add(canonical_id.lower())
-                    ch_copy = ET.SubElement(root, "channel", attrib={"id": canonical_id})
-                    if display_names:
-                        for dn_text in display_names[:2]:
-                            dn_elem = ET.SubElement(ch_copy, "display-name")
-                            dn_elem.text = dn_text
-                    else:
-                        dn_elem = ET.SubElement(ch_copy, "display-name")
-                        dn_elem.text = canonical_id
-
-            for programme in source.findall("programme"):
-                if not is_programme_in_window(programme, min_dt, max_dt):
-                    continue
-                raw_ref = (programme.get("channel") or "").strip()
-                if not raw_ref:
-                    continue
-
-                if raw_ref.lower() == SKY_UK_ID.lower():
-                    if len(sky_uk_progs) < MAX_SKY_UK_PROGS:
-                        sky_uk_progs.append(clone_programme(programme, SKY_UK_ID))
-                    continue
-
-                canonical_ref = source_id_to_canonical.get(
-                    raw_ref.lower(),
-                    norm_to_canonical_id.get(normalize_name(raw_ref), raw_ref),
-                )
-                c_key = canonical_ref.lower()
-                kept = per_channel_kept.get(c_key, 0)
-                if kept >= MAX_PROGS_PER_CHANNEL:
-                    continue
-                per_channel_kept[c_key] = kept + 1
-                other_progs.append(clone_programme(programme, canonical_ref))
+            ingest_source(
+                source,
+                root,
+                seen_channels,
+                norm_to_canonical_id,
+                source_id_to_canonical,
+                per_channel_kept,
+                sky_uk_progs,
+                other_progs,
+                min_dt,
+                max_dt,
+                allow_sky_uk=False,
+            )
         except Exception as e:
-            print(f"Errore filtraggio sorgente {url}: {e}")
+            print(f"Errore filtraggio sorgente secondaria {url}: {e}")
 
     print(f"Programmi raccolti per {SKY_UK_ID}: {len(sky_uk_progs)}")
 
+    # 4) Canali fissi e fallback dedicati
     channels_data = {
+        "Bernard.it": {
+            "name": "Bernard",
+            "shows": [
+                ("Bernard - Episodi Classici", "Le avventure comiche dell'orso polare più sbadato della TV."),
+                ("Bernard - Sport & Avventura", "Gaffe e situazioni esilaranti con Bernard e i suoi amici."),
+                ("Bernard - Vacanze & Imprevisti", "Viaggi e imprevisti sempre fuori controllo per l'orso Bernard."),
+                ("Bernard - Maratona Animazione", "Selezione di episodi d'animazione per tutta la famiglia."),
+            ],
+        },
         "man-ga.it": {
             "name": "Man-Ga",
             "shows": [
