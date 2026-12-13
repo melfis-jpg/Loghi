@@ -1,0 +1,37 @@
+name: Aggiornamento Epg-Unificato
+
+on:
+  schedule:
+    # Ogni 3 giorni alle 03:00 UTC
+    - cron: "0 3 */3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-epg:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Genera Epg-Unificato.xml
+        run: python epg_unificato.py
+
+      - name: Commit e push Epg-Unificato.xml
+        run: |
+          git config user.name "bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add Epg-Unificato.xml
+          if ! git diff --staged --quiet; then
+            git commit -m "Aggiornamento automatico Epg-Unificato.xml"
+            git push
+          else
+            echo "Nessuna modifica a Epg-Unificato.xml"
+          fi
