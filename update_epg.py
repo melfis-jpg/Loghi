@@ -3,6 +3,7 @@ import re
 import gzip
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 
 EPG_SOURCES = [
@@ -24,11 +25,12 @@ KEEP_DAYS_FORWARD = 2
 MAX_PROGS_PER_CHANNEL = 200
 MAX_SKY_UK_PROGS = 120
 MAX_FILE_SIZE_MB = 40.0
+MAX_WORKERS = 6
+DOWNLOAD_TIMEOUT = 12
 
 SKY_UK_ID = "SkySportsFootball.uk"
 SKY_UK_ICON = "https://images.open-epg.com/x469.png"
 
-# Fallback solo per Bernard (senza toccare le guide originali delle sorgenti)
 EXPLICIT_FALLBACK_CHANNELS = {
     "Bernard.it": {
         "name": "Bernard",
@@ -64,25 +66,30 @@ def is_programme_in_window(programme, min_dt, max_dt):
     return effective_stop >= min_dt and effective_start <= max_dt
 
 
-def download_and_parse_xml(url, timeout=20):
+def download_source(url, timeout=DOWNLOAD_TIMEOUT):
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (compatible; EPGFetcher/1.0)",
+                "Accept-Encoding": "gzip",
+            },
+        )
         with urllib.request.urlopen(req, timeout=timeout) as response:
             raw_data = response.read()
 
         if url.lower().endswith(".gz") or raw_data[:2] == b"\x1f\x8b":
-            xml_text = gzip.decompress(raw_data).decode("utf-8", errors="ignore")
+            xml_bytes = gzip.decompress(raw_data)
         else:
-            xml_text = raw_data.decode("utf-8", errors="ignore")
+            xml_bytes = raw_data
 
-        xml_text = xml_text.lstrip("\ufeff").strip()
-        if not xml_text.startswith("<"):
+        xml_bytes = xml_bytes.lstrip(b"\xef\xbb\xbf").lstrip()
+        if not xml_bytes.startswith(b"<"):
             raise ValueError("Risposta non XML")
 
-        return ET.fromstring(xml_text)
+        return url, xml_bytes, None
     except Exception as e:
-        print(f"Avviso download/parsing {url}: {e}")
-        return None
+        return url, None, str(e)
 
 
 def clone_programme(programme, target_ch_id):
@@ -122,6 +129,49 @@ def add_programme(root, ch_id, start_dt, stop_dt, title, desc):
     ET.SubElement(prog, "desc", attrib={"lang": "it"}).text = desc
 
 
+def stream_parse_source(xml_bytes, root, seen_channels, per_channel_kept, sky_uk_progs, other_progs, min_dt, max_dt):
+    import io
+
+    context = ET.iterparse(io.BytesIO(xml_bytes), events=("end",))
+    for _, elem in context:
+        tag = elem.tag
+        if tag == "channel":
+            raw_ch_id = (elem.get("id") or "").strip()
+            if raw_ch_id and raw_ch_id.lower() not in seen_channels:
+                seen_channels.add(raw_ch_id.lower())
+                ch_copy = ET.SubElement(root, "channel", attrib={"id": raw_ch_id})
+                display_names = [
+                    (dn.text or "").strip()
+                    for dn in elem.findall("display-name")
+                    if (dn.text or "").strip()
+                ]
+                if display_names:
+                    for dn_text in display_names[:3]:
+                        ET.SubElement(ch_copy, "display-name").text = dn_text
+                else:
+                    ET.SubElement(ch_copy, "display-name").text = raw_ch_id
+
+                icon_elem = elem.find("icon")
+                if icon_elem is not None and icon_elem.get("src"):
+                    ET.SubElement(ch_copy, "icon", attrib={"src": icon_elem.get("src")})
+            elem.clear()
+
+        elif tag == "programme":
+            if is_programme_in_window(elem, min_dt, max_dt):
+                raw_ref = (elem.get("channel") or "").strip()
+                if raw_ref:
+                    if raw_ref.lower() == SKY_UK_ID.lower():
+                        if len(sky_uk_progs) < MAX_SKY_UK_PROGS:
+                            sky_uk_progs.append(clone_programme(elem, SKY_UK_ID))
+                    else:
+                        c_key = raw_ref.lower()
+                        kept = per_channel_kept.get(c_key, 0)
+                        if kept < MAX_PROGS_PER_CHANNEL:
+                            per_channel_kept[c_key] = kept + 1
+                            other_progs.append(clone_programme(elem, raw_ref))
+            elem.clear()
+
+
 def generate_epg():
     root = ET.Element("tv", attrib={"generator-info-name": "Ultimate-Hybrid-EPG"})
     now = datetime.now()
@@ -133,56 +183,32 @@ def generate_epg():
     sky_uk_progs = []
     other_progs = []
 
-    for url in EPG_SOURCES:
-        source = download_and_parse_xml(url)
-        if source is None:
-            continue
+    downloaded = []
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        futures = [executor.submit(download_source, url) for url in EPG_SOURCES]
+        for future in as_completed(futures):
+            url, xml_bytes, err = future.result()
+            if err or xml_bytes is None:
+                print(f"Avviso download {url}: {err}")
+            else:
+                downloaded.append((url, xml_bytes))
 
+    for url, xml_bytes in downloaded:
         try:
-            for channel in source.findall("channel"):
-                raw_ch_id = (channel.get("id") or "").strip()
-                if not raw_ch_id:
-                    continue
-
-                if raw_ch_id.lower() not in seen_channels:
-                    seen_channels.add(raw_ch_id.lower())
-                    ch_copy = ET.SubElement(root, "channel", attrib={"id": raw_ch_id})
-                    display_names = [
-                        (dn.text or "").strip()
-                        for dn in channel.findall("display-name")
-                        if (dn.text or "").strip()
-                    ]
-                    if display_names:
-                        for dn_text in display_names[:3]:
-                            dn_elem = ET.SubElement(ch_copy, "display-name")
-                            dn_elem.text = dn_text
-                    else:
-                        ET.SubElement(ch_copy, "display-name").text = raw_ch_id
-
-                    icon_elem = channel.find("icon")
-                    if icon_elem is not None and icon_elem.get("src"):
-                        ET.SubElement(ch_copy, "icon", attrib={"src": icon_elem.get("src")})
-
-            for programme in source.findall("programme"):
-                if not is_programme_in_window(programme, min_dt, max_dt):
-                    continue
-                raw_ref = (programme.get("channel") or "").strip()
-                if not raw_ref:
-                    continue
-
-                if raw_ref.lower() == SKY_UK_ID.lower():
-                    if len(sky_uk_progs) < MAX_SKY_UK_PROGS:
-                        sky_uk_progs.append(clone_programme(programme, SKY_UK_ID))
-                    continue
-
-                c_key = raw_ref.lower()
-                kept = per_channel_kept.get(c_key, 0)
-                if kept >= MAX_PROGS_PER_CHANNEL:
-                    continue
-                per_channel_kept[c_key] = kept + 1
-                other_progs.append(clone_programme(programme, raw_ref))
+            stream_parse_source(
+                xml_bytes,
+                root,
+                seen_channels,
+                per_channel_kept,
+                sky_uk_progs,
+                other_progs,
+                min_dt,
+                max_dt,
+            )
         except Exception as e:
-            print(f"Errore filtraggio sorgente {url}: {e}")
+            print(f"Errore parsing {url}: {e}")
+
+    print(f"Programmi raccolti per {SKY_UK_ID}: {len(sky_uk_progs)}")
 
     for ch_id, data in EXPLICIT_FALLBACK_CHANNELS.items():
         if ch_id.lower() not in seen_channels:
@@ -204,27 +230,25 @@ def generate_epg():
     for p in other_progs:
         root.append(p)
 
+    # Rimozione mirata senza ri-serializzare l'intero XML a ogni passo
     max_bytes = int(MAX_FILE_SIZE_MB * 1024 * 1024)
-    batch_size = 250
-    while len(ET.tostring(root, encoding="utf-8")) > max_bytes:
-        all_progs = root.findall("programme")
-        if len(all_progs) <= 200:
-            break
-        removed_in_batch = 0
-        for idx in range(len(all_progs) - 1, -1, -1):
-            cand = all_progs[idx]
-            if (cand.get("channel") or "").strip().lower() != SKY_UK_ID.lower():
-                root.remove(cand)
-                removed_in_batch += 1
-                if removed_in_batch >= batch_size:
-                    break
-        if removed_in_batch == 0:
-            break
+    all_progs = root.findall("programme")
+    removable = [
+        p for p in all_progs if (p.get("channel") or "").strip().lower() != SKY_UK_ID.lower()
+    ]
+    estimated_bytes = sum(len(ET.tostring(el, encoding="utf-8")) for el in root)
+    while estimated_bytes > max_bytes and removable:
+        chunk = removable[-500:]
+        del removable[-500:]
+        for p in chunk:
+            estimated_bytes -= len(ET.tostring(p, encoding="utf-8"))
+            root.remove(p)
 
+    output_file = "epg.xml"
     tree = ET.ElementTree(root)
-    tree.write("epg.xml", encoding="utf-8", xml_declaration=True)
-    size_mb = os.path.getsize("epg.xml") / (1024 * 1024)
-    print(f"File epg.xml generato! Canali: {len(seen_channels)} | Dimensione: {size_mb:.2f} MB")
+    tree.write(output_file, encoding="utf-8", xml_declaration=True)
+    size_mb = os.path.getsize(output_file) / (1024 * 1024)
+    print(f"File {output_file} generato! Canali: {len(seen_channels)} | Dimensione: {size_mb:.2f} MB")
 
 
 if __name__ == "__main__":
