@@ -6,9 +6,9 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 
 SKY_UK_SOURCE = "https://www.open-epg.com/files/unitedkingdom.xml.gz"
-PRIMARY_IT_SOURCE = "https://iptv-epg.org/files/epg-it.xml.gz"
 
-SECONDARY_EPG_SOURCES = [
+ALL_IT_AND_MULTI_SOURCES = [
+    "https://iptv-epg.org/files/epg-it.xml.gz",
     "https://epgshare01.online/epgshare01/epg_ripper_IT1.xml.gz",
     "https://raw.githubusercontent.com/matthuisman/i.mjh.nz/refs/heads/master/SamsungTVPlus/it.xml",
     "https://raw.githubusercontent.com/matthuisman/i.mjh.nz/refs/heads/master/PlutoTV/it.xml",
@@ -215,12 +215,16 @@ def ingest_source(
                 ET.SubElement(ch_copy, "icon", attrib={"src": icon_src})
             continue
 
-        if norm_key and norm_key in norm_to_canonical_id:
+        # Preserva l'ID originale se già censito così il match diretto per tvg-id non viene alterato
+        if raw_ch_id and raw_ch_id.lower() in seen_channels:
+            canonical_id = raw_ch_id
+        elif norm_key and norm_key in norm_to_canonical_id:
             canonical_id = norm_to_canonical_id[norm_key]
         else:
             canonical_id = raw_ch_id if raw_ch_id else f"auto_{norm_key}.it"
-            if norm_key:
-                norm_to_canonical_id[norm_key] = canonical_id
+
+        if norm_key and norm_key not in norm_to_canonical_id:
+            norm_to_canonical_id[norm_key] = canonical_id
 
         if raw_ch_id:
             source_id_to_canonical[raw_ch_id.lower()] = canonical_id
@@ -278,6 +282,7 @@ def generate_epg():
     sky_uk_progs = []
     other_progs = []
 
+    # 1) Sky Sports Football UK esclusivamente dal feed UK
     uk_source = download_and_parse_xml(SKY_UK_SOURCE)
     if uk_source is not None:
         try:
@@ -297,26 +302,8 @@ def generate_epg():
         except Exception as e:
             print(f"Errore filtraggio sorgente UK {SKY_UK_SOURCE}: {e}")
 
-    primary_it = download_and_parse_xml(PRIMARY_IT_SOURCE)
-    if primary_it is not None:
-        try:
-            ingest_source(
-                primary_it,
-                root,
-                seen_channels,
-                norm_to_canonical_id,
-                source_id_to_canonical,
-                per_channel_kept,
-                sky_uk_progs,
-                other_progs,
-                min_dt,
-                max_dt,
-                allow_sky_uk=False,
-            )
-        except Exception as e:
-            print(f"Errore filtraggio sorgente IT principale {PRIMARY_IT_SOURCE}: {e}")
-
-    for url in SECONDARY_EPG_SOURCES:
+    # 2) Tutte le sorgenti IT e multi-fonte insieme
+    for url in ALL_IT_AND_MULTI_SOURCES:
         source = download_and_parse_xml(url)
         if source is None:
             continue
@@ -335,10 +322,11 @@ def generate_epg():
                 allow_sky_uk=False,
             )
         except Exception as e:
-            print(f"Errore filtraggio sorgente secondaria {url}: {e}")
+            print(f"Errore filtraggio sorgente {url}: {e}")
 
     print(f"Programmi raccolti per {SKY_UK_ID}: {len(sky_uk_progs)}")
 
+    # 3) Canali fissi
     channels_data = {
         "man-ga.it": {
             "name": "Man-Ga",
