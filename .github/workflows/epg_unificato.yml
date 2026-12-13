@@ -2,8 +2,8 @@ name: Aggiornamento Epg-Unificato
 
 on:
   schedule:
-    # Ogni 3 giorni alle 03:00 UTC
-    - cron: "0 3 */3 * *"
+    # Una volta al giorno alle 03:00 UTC
+    - cron: "0 3 * * *"
   workflow_dispatch:
 
 permissions:
