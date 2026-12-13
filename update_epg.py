@@ -7,13 +7,10 @@ from datetime import datetime, timedelta
 
 SKY_UK_SOURCE = "https://www.open-epg.com/files/unitedkingdom.xml.gz"
 
-ALL_IT_AND_MULTI_SOURCES = [
-    "https://iptv-epg.org/files/epg-it.xml.gz",
-    "https://epgshare01.online/epgshare01/epg_ripper_IT1.xml.gz",
+EPG_SOURCES = [
     "https://raw.githubusercontent.com/matthuisman/i.mjh.nz/refs/heads/master/SamsungTVPlus/it.xml",
     "https://raw.githubusercontent.com/matthuisman/i.mjh.nz/refs/heads/master/PlutoTV/it.xml",
     "https://epgshare01.online/epgshare01/epg_ripper_PLEX1.xml.gz",
-    "https://epgshare01.online/epgshare01/epg_ripper_CH1.xml.gz",
     "https://epgshare01.online/epgshare01/epg_ripper_DUMMY_CHANNELS.xml.gz",
     "https://raw.githubusercontent.com/matthuisman/i.mjh.nz/refs/heads/master/world/epg.xml",
     "https://www.epgitalia.tv/guide2",
@@ -215,7 +212,6 @@ def ingest_source(
                 ET.SubElement(ch_copy, "icon", attrib={"src": icon_src})
             continue
 
-        # Preserva l'ID originale se già censito così il match diretto per tvg-id non viene alterato
         if raw_ch_id and raw_ch_id.lower() in seen_channels:
             canonical_id = raw_ch_id
         elif norm_key and norm_key in norm_to_canonical_id:
@@ -282,7 +278,6 @@ def generate_epg():
     sky_uk_progs = []
     other_progs = []
 
-    # 1) Sky Sports Football UK esclusivamente dal feed UK
     uk_source = download_and_parse_xml(SKY_UK_SOURCE)
     if uk_source is not None:
         try:
@@ -302,8 +297,7 @@ def generate_epg():
         except Exception as e:
             print(f"Errore filtraggio sorgente UK {SKY_UK_SOURCE}: {e}")
 
-    # 2) Tutte le sorgenti IT e multi-fonte insieme
-    for url in ALL_IT_AND_MULTI_SOURCES:
+    for url in EPG_SOURCES:
         source = download_and_parse_xml(url)
         if source is None:
             continue
@@ -326,7 +320,6 @@ def generate_epg():
 
     print(f"Programmi raccolti per {SKY_UK_ID}: {len(sky_uk_progs)}")
 
-    # 3) Canali fissi
     channels_data = {
         "man-ga.it": {
             "name": "Man-Ga",
