@@ -1,14 +1,6 @@
 import os
-import gzip
-import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
-
-INCLUDE_SKY_UK = True
-SKY_UK_SOURCE = "https://www.open-epg.com/files/unitedkingdom.xml.gz"
-SKY_UK_ID = "SkySportsFootball.uk"
-SKY_UK_ICON = "https://images.open-epg.com/x469.png"
-MAX_SKY_UK_PROGS = 60
 
 
 def add_programme(root, ch_id, start_dt, stop_dt, title, desc):
@@ -23,25 +15,6 @@ def add_programme(root, ch_id, start_dt, stop_dt, title, desc):
     )
     ET.SubElement(prog, "title", attrib={"lang": "it"}).text = title
     ET.SubElement(prog, "desc", attrib={"lang": "it"}).text = desc
-
-
-def clone_programme(programme, target_ch_id):
-    prog_attrib = {k: v for k, v in programme.attrib.items() if k != "channel" and v is not None}
-    prog_attrib["channel"] = target_ch_id
-    prog_copy = ET.Element("programme", attrib=prog_attrib)
-    for child in programme:
-        if not isinstance(child.tag, str) or not child.tag.strip():
-            continue
-        c_attrib = {k: v for k, v in child.attrib.items() if isinstance(k, str) and v is not None}
-        child_copy = ET.SubElement(prog_copy, child.tag.strip(), attrib=c_attrib)
-        child_copy.text = child.text
-        for sub in child:
-            if not isinstance(sub.tag, str) or not sub.tag.strip():
-                continue
-            s_attrib = {k: v for k, v in sub.attrib.items() if isinstance(k, str) and v is not None}
-            sub_copy = ET.SubElement(child_copy, sub.tag.strip(), attrib=s_attrib)
-            sub_copy.text = sub.text
-    return prog_copy
 
 
 def append_prime_schedule(root, ch_id, now):
@@ -93,47 +66,9 @@ def append_prime_schedule(root, ch_id, now):
                     add_programme(root, ch_id, start_dt, stop_dt, title, desc)
 
 
-def fetch_sky_uk(root, now):
-    try:
-        req = urllib.request.Request(SKY_UK_SOURCE, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            raw = resp.read()
-        xml_text = gzip.decompress(raw).decode("utf-8", errors="ignore") if raw[:2] == b"\x1f\x8b" else raw.decode("utf-8", errors="ignore")
-        src = ET.fromstring(xml_text.lstrip("\ufeff").strip())
-
-        ch_elem = ET.SubElement(root, "channel", attrib={"id": SKY_UK_ID})
-        dn_text = "Sky Sports Football.uk"
-        icon_src = SKY_UK_ICON
-        for ch in src.findall("channel"):
-            if (ch.get("id") or "").strip().lower() == SKY_UK_ID.lower():
-                dn = ch.find("display-name")
-                if dn is not None and (dn.text or "").strip():
-                    dn_text = dn.text.strip()
-                ic = ch.find("icon")
-                if ic is not None and (ic.get("src") or "").strip():
-                    icon_src = ic.get("src").strip()
-                break
-        ET.SubElement(ch_elem, "display-name").text = dn_text
-        ET.SubElement(ch_elem, "icon", attrib={"src": icon_src})
-
-        kept = 0
-        for prog in src.findall("programme"):
-            if (prog.get("channel") or "").strip().lower() == SKY_UK_ID.lower():
-                root.append(clone_programme(prog, SKY_UK_ID))
-                kept += 1
-                if kept >= MAX_SKY_UK_PROGS:
-                    break
-        print(f"Sky UK programmi aggiunti: {kept}")
-    except Exception as e:
-        print(f"Avviso Sky UK: {e}")
-
-
 def generate_fixed_epg():
     root = ET.Element("tv", attrib={"generator-info-name": "Fixed-Channels-EPG"})
     now = datetime.now()
-
-    if INCLUDE_SKY_UK:
-        fetch_sky_uk(root, now)
 
     channels_data = {
         "man-ga.it": {
