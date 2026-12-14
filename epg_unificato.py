@@ -32,6 +32,52 @@ STRICT_ALLOWLIST = False  # Modalità prudente: override mirato + altri canali a
 SKY_UK_ID = "SkySportsFootball.uk"
 SKY_UK_ICON = "https://images.open-epg.com/x469.png"
 
+# Radio / Web TV senza guida dinamica nel report -> programma fisso "Music"
+MUSIC_FALLBACK_CHANNELS = {
+    "DanceTVBestOf.it": "Dance TV Best Of",
+    "DanceTVTechHouseTerrace.it": "Dance TV Tech House Terrace",
+    "DanceTVChillAF.it": "Dance TV Chill AF",
+    "Radio.105.it": "Radio 105 TV",
+    "LoZOOdi105TV.it": "Lo ZOO di 105 TV",
+    "RadioBrunoTV.it": "Radio Bruno Tv",
+    "RDSSocialTV.it": "RDS Social TV",
+    "RADIOZETA.it": "RADIO ZETA",
+    "M2OTV.it": "M2O TV",
+    "RADIOKISSKISSTV.it": "RADIO KISS KISS TV",
+    "RadioKissKissItaliaTv.it": "Radio Kiss Kiss Italia Tv",
+    "RadioKissKissNapoliTv.it": "Radio Kiss Kiss Napoli Tv",
+    "IT3000012PW": "RTL 102.5 Best",
+    "RTL1025BroSis.it": "RTL 102.5 Bro & Sis",
+    "IT30000132N": "RTL 102.5 Caliente",
+    "IT3000014RV": "RTL 102.5 Disco",
+    "RTL1025Napulè.it": "RTL 102.5 Napulè",
+    "RTL1025Traffic.it": "RTL 102.5 Traffic",
+    "RadioCapitalTiVu.it": "Radio Capital TiVu",
+    "Radio51Tv.it": "Radio 51 Tv",
+    "RadioBirikinaTv.it": "Radio Birikina Tv",
+    "RadioIbiza.it": "Radio Ibiza",
+    "RadioImmagineTv.it": "Radio Immagine Tv",
+    "RadioLibertà.it": "Radio Libertà",
+    "RadioPiterPanTv.it": "Radio Piter Pan Tv",
+    "RadioRadioTV.it": "Radio Radio Tv",
+    "RadioRadiosaTv.it": "Radio Radiosa Tv",
+    "Radio24TV.it": "Radio24 IlSole24OreTV",
+    "ZerounoTvMusic.it": "Zerouno Tv Music",
+    "DJChannelTv.it": "DJ Channel Tv",
+    "FMItaliaTV.it": "FM Italia TV",
+    "RadioGoldAlessandria.it": "Radio Gold Alessandria",
+    "RadioMamboTv.it": "Radio Mambo Tv",
+    "RadioNettunoBolognaUno.it": "Radio Nettuno Bologna Uno",
+    "RadioRitmo80TvForeverYoung.it": "Radio Ritmo 80 Tv (Forever Young)",
+    "VevoPopGermany.it": "Vevo Pop Germany",
+    "VevoPopSpain.it": "Vevo Pop Spain",
+    "VevoRetroRock.it": "Vevo Retro Rock",
+    "StingrayHipHopRB": "Stingray Hip-Hop R&B",
+    "plex.tv.ZenLIFEbyStingray.plex": "Stingray ZenLIFE",
+    "BarazaTVDeepHouse.it": "Baraza TV Deep House",
+    "BarazaTVRelaxing.it": "Baraza TV Relaxing",
+}
+
 # Override mirati: tvg-id finale -> lista ordinata di (porzione_url_fonte, id_nel_file_sorgente)
 ALLOWED_CHANNELS = {
     "SkySportsFootball.uk": [("unitedkingdom.xml.gz", "SkySportsFootball.uk")],
@@ -60,10 +106,10 @@ ALLOWED_CHANNELS = {
     "Cine34.it": [("epg-it.xml.gz", "Cine34.it"), ("epg_ripper_IT1.xml.gz", "Cine34.it"), ("epg_ripper_CH1.xml.gz", "Cine34.ch")],
     "Focus.it": [("epg-it.xml.gz", "Focus.it"), ("epg_ripper_IT1.xml.gz", "Focus.it"), ("epg_ripper_CH1.xml.gz", "Focus.ch")],
     "GamberoRosso.it": [("epg-it.xml.gz", "GamberoRosso.it"), ("epg_ripper_IT1.xml.gz", "Gambero.Rosso.HD.it"), ("epg_ripper_RAKUTEN1.xml.gz", "IT:.Gambero.Rosso.be")],
-    "RTL1025.it": [("epg-it.xml.gz", "RTL1025.it"), ("epg_ripper_IT1.xml.gz", "RTL.102.5.HD.it"), ("epg_ripper_CH1.xml.gz", "RTL.102.5.TV.ch")],
+    "RTL1025.it": [("epg-it.xml.gz", "RTL1025.it"), ("epg_ripper_IT1.xml.gz", "RTL.1025.HD.it"), ("epg_ripper_CH1.xml.gz", "RTL.1025.TV.ch")],
     "Discovery.it": [("epg-it.xml.gz", "Discovery.it")],
     "GIALLO.it": [("epg-it.xml.gz", "GIALLO.it"), ("epg_ripper_IT1.xml.gz", "Giallo.TV.it"), ("epg_ripper_CH1.xml.gz", "Giallo.ch")],
-    "TOPcrime.it": [("epg-it.xml.gz", "TOPcrime.it"), ("epg_ripper_IT1.xml.gz", "Top.Crime.it"), ("ep_ripper_CH1.xml.gz", "Top.Crime.ch")],
+    "TOPcrime.it": [("epg-it.xml.gz", "TOPcrime.it"), ("epg_ripper_IT1.xml.gz", "Top.Crime.it"), ("epg_ripper_CH1.xml.gz", "Top.Crime.ch")],
     "Boing.it": [("epg-it.xml.gz", "Boing.it"), ("epg_ripper_IT1.xml.gz", "Boing.it")],
     "K2.it": [("epg-it.xml.gz", "K2.it"), ("ep_ripper_CH1.xml.gz", "K2.ch")],
     "RaiGulp.it": [("epg-it.xml.gz", "RaiGulp.it"), ("epg_ripper_IT1.xml.gz", "RaiGulp.it"), ("epg_ripper_CH1.xml.gz", "Rai.Gulp.ch")],
@@ -89,7 +135,7 @@ ALLOWED_CHANNELS = {
     "ItalianFishingTV.it": [("epg-it.xml.gz", "ItalianFishingTV.it")],
     "RSILA1.it": [("epg-it.xml.gz", "RSILA1.it"), ("epg_ripper_CH1.xml.gz", "RSI.La.1.ch")],
     "RSILA2.it": [("epg-it.xml.gz", "RSILA2.it"), ("epg_ripper_CH1.xml.gz", "RSI.LA.2.ch")],
-    # Pluto / Plex / Rakuten presenti nel tuo report
+    # Pluto / Plex / Rakuten con riscontro
     "IT2200009F9": [("epg_ripper_RAKUTEN1.xml.gz", "IT:.Per.Caso.TV.be")],
     "IT2000003B8": [("epg_ripper_RAKUTEN1.xml.gz", "IT:.Vita.da.Strega.be")],
     "IT2400001AE": [("epg_ripper_RAKUTEN1.xml.gz", "IT:.Top.Gear.be"), ("epg_ripper_PLEX1.xml.gz", "plex.tv.Top.Gear.plex")],
@@ -135,7 +181,6 @@ ALLOWED_CHANNELS = {
     "IT4500001L4": [("epg_ripper_RAKUTEN1.xml.gz", "IT:.Squadra.Speciale.Cobra.11.be")],
     "IT1200001Q8": [("epg_ripper_RAKUTEN1.xml.gz", "IT:.Storie.Criminali.be")],
     "IT480000143": [("epg_ripper_PLEX1.xml.gz", "plex.tv.Teletubbies.plex")],
-    "IT2000002D1": [("epg_ripper_RAKUTEN1.xml.gz", "IT:.Car.City.Adventures.be")],
     "ITBC4700001E6": [("epg_ripper_CH1.xml.gz", "ducktv.ch")],
     "IT3900001EN": [("epg_ripper_PLEX1.xml.gz", "plex.tv.Sonic.The.Hedgehog.plex")],
     "62e8d5369e48940007fc1dc1": [("epg_ripper_PLEX1.xml.gz", "plex.tv.The.Asylum.plex")],
@@ -180,6 +225,12 @@ ALLOWED_CHANNELS = {
     "plex.tv.Stingray.Naturescape.plex": [("epg_ripper_RAKUTEN1.xml.gz", "IT:.Stingray.Naturescape.be"), ("epg_ripper_PLEX1.xml.gz", "plex.tv.Stingray.Naturescape.plex")],
     "plex.tv.The.Spa.plex": [("epg_ripper_PLEX1.xml.gz", "plex.tv.The.Spa.plex")],
     "plex.tv.Stingray.Karaoke.plex": [("epg_ripper_PLEX1.xml.gz", "plex.tv.Stingray.Karaoke.plex")],
+    "DanceTVDeepHouseDistrict.it": [("epg_ripper_CH1.xml.gz", "DanceTVDeepHouseDistrict.it")],
+    "DanceTVEDMMainstage.it": [("epg_ripper_CH1.xml.gz", "DanceTVEDMMainstage.it")],
+    "DanceTVHouseFloor.it": [("epg_ripper_CH1.xml.gz", "DanceTVHouseFloor.it")],
+    "DanceTVMelodicTech.it": [("epg_ripper_CH1.xml.gz", "DanceTVMelodicTech.it")],
+    "DanceTVMinimalTech.it": [("epg_ripper_CH1.xml.gz", "DanceTVMinimalTech.it")],
+    "DanceTVTechnoWarehouse.it": [("epg_ripper_CH1.xml.gz", "DanceTVTechnoWarehouse.it")],
     "R101tv.it": [("epg_ripper_IT1.xml.gz", "R101tv.it")],
     "DeejayTV.it": [("epg-it.xml.gz", "DeejayTV.it"), ("epg_ripper_IT1.xml.gz", "Deejay.TV.it"), ("epg_ripper_CH1.xml.gz", "Deejay.TV.ch")],
     "RadioItaliaTV.it": [("epg-it.xml.gz", "RadioItaliaTV.it")],
@@ -271,6 +322,34 @@ def clone_programme(programme, target_ch_id):
     return prog_copy
 
 
+def build_music_fallback_entries(start_day, end_day, seen_channels, protected_channel_ids, per_channel_kept):
+    added_channels = 0
+    added_progs = 0
+    progs = []
+
+    for ch_id, display_name in MUSIC_FALLBACK_CHANNELS.items():
+        c_key = ch_id.lower()
+        if c_key in protected_channel_ids or per_channel_kept.get(c_key, 0) > 0:
+            continue
+
+        if c_key not in seen_channels:
+            seen_channels.add(c_key)
+            added_channels += 1
+
+        cur = start_day
+        while cur <= end_day:
+            s_str = cur.strftime("%Y%m%d000000 +0100")
+            e_str = cur.strftime("%Y%m%d235959 +0100")
+            prog = ET.Element("programme", attrib={"start": s_str, "stop": e_str, "channel": ch_id})
+            ET.SubElement(prog, "title", attrib={"lang": "it"}).text = "Music"
+            ET.SubElement(prog, "desc", attrib={"lang": "it"}).text = f"{display_name} - Music"
+            progs.append(prog)
+            added_progs += 1
+            cur += timedelta(days=1)
+
+    return added_channels, added_progs, progs
+
+
 def build_source_lookup():
     source_to_targets = {}
     target_priority = {}
@@ -324,8 +403,10 @@ def ingest_fixed_epg(source, root, seen_channels, protected_channel_ids, fixed_p
 def generate_unified_epg():
     root = ET.Element("tv", attrib={"generator-info-name": "Epg-Unificato"})
     now = datetime.now()
-    min_dt = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=KEEP_DAYS_BACK)
-    max_dt = now.replace(hour=23, minute=59, second=59, microsecond=0) + timedelta(days=KEEP_DAYS_FORWARD + 1)
+    start_day = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=KEEP_DAYS_BACK)
+    end_day = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=KEEP_DAYS_FORWARD)
+    min_dt = start_day
+    max_dt = end_day.replace(hour=23, minute=59, second=59, microsecond=0)
 
     seen_channels = set()
     protected_channel_ids = set()
@@ -412,9 +493,7 @@ def generate_unified_epg():
                         if ic_src:
                             ET.SubElement(ch_elem, "icon", attrib={"src": ic_src})
             elif not STRICT_ALLOWLIST:
-                if "dummy" in raw_id:
-                    continue
-                if raw_id in protected_channel_ids:
+                if "dummy" in raw_id or raw_id in protected_channel_ids:
                     continue
                 fallback_label = dns[0] if dns else raw_id_orig
                 norm_key = normalize_name(fallback_label) or normalize_name(raw_id_orig)
@@ -472,9 +551,7 @@ def generate_unified_epg():
             elif not STRICT_ALLOWLIST:
                 if "dummy" in ref_low:
                     continue
-                # Evita che sorgenti non prioritarie sovrascrivano un canale già gestito da ALLOWED_CHANNELS
-                is_mapped_elsewhere = any(s_ch == ref_low for _, s_ch in all_mapped_source_ids)
-                if is_mapped_elsewhere:
+                if any(s_ch == ref_low for _, s_ch in all_mapped_source_ids):
                     continue
 
                 canonical_ref = source_id_to_canonical.get(
@@ -490,11 +567,26 @@ def generate_unified_epg():
                 per_channel_kept[c_key] = kept + 1
                 other_progs.append(clone_programme(prog, canonical_ref))
 
+    # Aggiunge i tag <channel> per i canali "Music" senza guida dinamica
+    for ch_id, display_name in MUSIC_FALLBACK_CHANNELS.items():
+        c_key = ch_id.lower()
+        if c_key not in protected_channel_ids and c_key not in seen_channels:
+            seen_channels.add(c_key)
+            ch_elem = ET.SubElement(root, "channel", attrib={"id": ch_id})
+            ET.SubElement(ch_elem, "display-name").text = display_name
+
+    _, music_progs_count, music_progs = build_music_fallback_entries(
+        start_day, end_day, seen_channels, protected_channel_ids, per_channel_kept
+    )
+    print(f"Programmi 'Music' aggiunti: {music_progs_count}")
+
     for p in fixed_progs:
         root.append(p)
     for p in sky_uk_progs:
         root.append(p)
     for p in other_progs:
+        root.append(p)
+    for p in music_progs:
         root.append(p)
 
     max_bytes = int(MAX_FILE_SIZE_MB * 1024 * 1024)
