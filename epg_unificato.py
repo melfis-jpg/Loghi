@@ -24,10 +24,10 @@ FIXED_EPG_SOURCE = "https://raw.githubusercontent.com/melfis-jpg/Loghi/refs/head
 
 OUTPUT_FILE = "Epg-Unificato.xml"
 KEEP_DAYS_BACK = 0
-KEEP_DAYS_FORWARD = 1
-MAX_PROGS_PER_CHANNEL = 15
+KEEP_DAYS_FORWARD = 2
+MAX_PROGS_PER_CHANNEL = 30
 MAX_SKY_UK_PROGS = 60
-MAX_FILE_SIZE_MB = 25.0
+MAX_FILE_SIZE_MB = 40.0
 
 SKY_UK_ID = "SkySportsFootball.uk"
 SKY_UK_ICON = "https://images.open-epg.com/x469.png"
@@ -332,8 +332,9 @@ def generate_unified_epg():
 
     # Limite dimensione file: preserva fissi e Sky UK, riduce other_progs se necessario
     max_bytes = int(MAX_FILE_SIZE_MB * 1024 * 1024)
-    batch_size = 200
-    while len(ET.tostring(root, encoding="utf-8")) > max_bytes:
+    batch_size = 500
+    current_bytes = len(ET.tostring(root, encoding="utf-8"))
+    while current_bytes > max_bytes:
         all_progs = root.findall("programme")
         if len(all_progs) <= 100:
             break
@@ -348,6 +349,7 @@ def generate_unified_epg():
                     break
         if removed_in_batch == 0:
             break
+        current_bytes = len(ET.tostring(root, encoding="utf-8"))
 
     tree = ET.ElementTree(root)
     tree.write(OUTPUT_FILE, encoding="utf-8", xml_declaration=True)
