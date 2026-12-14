@@ -1,7 +1,6 @@
-import gzip
-import html
 import os
 import re
+import gzip
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
@@ -21,10 +20,6 @@ ALL_IT_AND_MULTI_SOURCES = [
 ]
 
 FIXED_EPG_SOURCE = "https://raw.githubusercontent.com/melfis-jpg/Loghi/refs/heads/main/epg.xml"
-
-MANGA_URL = "https://www.guidatv.uno/guida-tv/man-ga/"
-MANGA_CHANNEL_ID = "man-ga.it"
-TZ_OFFSET = "+0100"
 
 OUTPUT_FILE = "Epg-Unificato.xml"
 KEEP_DAYS_BACK = 0
@@ -121,7 +116,7 @@ ALLOWED_CHANNELS = {
     "RaiYoyo.it": [("epg-it.xml.gz", "RaiYoyo.it"), ("epg_ripper_IT1.xml.gz", "RaiYoyo.it"), ("epg_ripper_CH1.xml.gz", "Rai.Yoyo.ch")],
     "-frisbee-.it": [("epg-it.xml.gz", "-frisbee-.it"), ("ep_ripper_CH1.xml.gz", "Frisbee.ch")],
     "Cartoonito.uk": [("epg-it.xml.gz", "CARTOONITO.it"), ("epg_ripper_IT1.xml.gz", "Cartoonito.it"), ("unitedkingdom.xml.gz", "Cartoonito.uk")],
-    "Super!.it": [("epg-it.xml.gz", "Super!.it"), ("epg_ripper_IT1.xml.gz", "Super!.it"), ("ep_ripper_CH1.xml.gz", "Super!.ch")],
+    "Super!.it": [("epg-it.xml.gz", "Super!.it"), ("epg_ripper_IT1.xml.gz", "Super!.it"), ("epg_ripper_CH1.xml.gz", "Super!.ch")],
     "RaiNews.it": [("epg-it.xml.gz", "RaiNews.it"), ("epg_ripper_IT1.xml.gz", "RaiNews24.it"), ("epg_ripper_CH1.xml.gz", "Rai.News.24.ch")],
     "Italia2.it": [("epg-it.xml.gz", "Italia2.it"), ("epg_ripper_IT1.xml.gz", "Italia.2.it"), ("epg_ripper_CH1.xml.gz", "Italia.2.ch")],
     "SkyTG24.it": [("epg-it.xml.gz", "SkyTG24.it"), ("epg_ripper_IT1.xml.gz", "Sky.TG24.it"), ("epg_ripper_CH1.xml.gz", "sky.TG.24.ch")],
@@ -249,179 +244,6 @@ ALLOWED_CHANNELS = {
     "Camera.dei.Deputati.ch": [("epg_ripper_CH1.xml.gz", "Camera.dei.Deputati.ch")],
     "UniNettuno.University.TV.ch": [("epg_ripper_CH1.xml.gz", "UniNettuno.University.TV.ch")],
 }
-
-
-def _strip_tags(raw_html: str) -> str:
-    text = re.sub(r"<[^>]+>", " ", raw_html)
-    text = html.unescape(text)
-    return " ".join(text.split())
-
-
-def _extract_day_slots(page_html: str, target_date: datetime) -> list[tuple[int, int, str]]:
-    """
-    Estrae gli orari HH:MM e i titoli dalla pagina HTML.
-    Se la pagina contiene date esplicite (es. DD/MM o YYYY-MM-DD), prova a filtrare
-    sul giorno richiesto; in caso contrario restituisce gli slot estratti per quel giorno.
-    """
-    raw_slots: list[tuple[int, int, str]] = []
-    seen_keys: set[tuple[int, int, str]] = set()
-    date_markers = {
-        target_date.strftime("%d/%m/%Y"),
-        target_date.strftime("%d/%m"),
-        target_date.strftime("%Y-%m-%d"),
-        target_date.strftime("%d-%m-%Y"),
-    }
-
-    candidates = re.findall(
-        r"(?:<tr\b[^>]*>.*?</tr>|<li\b[^>]*>.*?</li>|<div\b[^>]*>.*?</div>)",
-        page_html,
-        flags=re.S | re.I,
-    )
-    has_explicit_dates = any(m in page_html for m in date_markers)
-
-    for block in candidates:
-        if has_explicit_dates and not any(m in block for m in date_markers):
-            continue
-        clean = _strip_tags(block)
-        if not clean or len(clean) > 180:
-            continue
-        m = re.match(r"^(\d{1,2}):(\d{2})\s+(.{2,110})$", clean)
-        if m:
-            hh, mm = int(m.group(1)), int(m.group(2))
-            title = m.group(3).strip(" -–|·:")
-            if 0 <= hh <= 23 and 0 <= mm <= 59 and len(title) >= 2:
-                key = (hh, mm, title)
-                if key not in seen_keys:
-                    seen_keys.add(key)
-                    raw_slots.append((hh, mm, title))
-
-    return raw_slots
-
-
-def fetch_manga_programmes(
-    channel_id: str = MANGA_CHANNEL_ID,
-    base_date: datetime | None = None,
-    days_forward: int = KEEP_DAYS_FORWARD,
-) -> list[ET.Element]:
-    """
-    Recupera i programmi da https://www.guidatv.uno/guida-tv/man-ga/ su più giorni
-    (da base_date fino a base_date + days_forward) senza sovrapposizioni.
-    """
-    if base_date is None:
-        base_date = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-    else:
-        base_date = base_date.replace(hour=0, minute=0, second=0, microsecond=0)
-
-    page_html = ""
-    try:
-        req = urllib.request.Request(
-            MANGA_URL,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Accept-Language": "it-IT,it;q=0.9,en;q=0.8",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            page_html = resp.read().decode("utf-8", errors="ignore")
-    except Exception as exc:
-        print(f"[Man-ga] Errore durante il recupero della guida: {exc}")
-
-    programmes: list[ET.Element] = []
-    total_days = max(0, int(days_forward)) + 1
-
-    for day_offset in range(total_days):
-        day_start = base_date + timedelta(days=day_offset)
-        day_slots = _extract_day_slots(page_html, day_start) if page_html else []
-
-        if not day_slots:
-            day_stop = day_start + timedelta(days=1)
-            prog = ET.Element(
-                "programme",
-                attrib={
-                    "start": day_start.strftime(f"%Y%m%d%H%M%S {TZ_OFFSET}"),
-                    "stop": day_stop.strftime(f"%Y%m%d%H%M%S {TZ_OFFSET}"),
-                    "channel": channel_id,
-                },
-            )
-            title_el = ET.SubElement(prog, "title", attrib={"lang": "it"})
-            title_el.text = "Man-ga"
-            programmes.append(prog)
-            continue
-
-        day_slots.sort(key=lambda item: (item[0], item[1]))
-        current_dt = day_start
-        prev_minutes = -1
-        timed_items: list[tuple[datetime, str]] = []
-
-        for hh, mm, title in day_slots:
-            total_minutes = hh * 60 + mm
-            if total_minutes < prev_minutes:
-                current_dt += timedelta(days=1)
-            prev_minutes = total_minutes
-            start_dt = current_dt.replace(hour=hh, minute=mm, second=0, microsecond=0)
-            timed_items.append((start_dt, title))
-
-        day_end_limit = day_start + timedelta(days=1)
-        for idx, (start_dt, title) in enumerate(timed_items):
-            if start_dt >= day_end_limit:
-                continue
-            if idx + 1 < len(timed_items):
-                stop_dt = min(timed_items[idx + 1][0], day_end_limit)
-            else:
-                stop_dt = min(start_dt + timedelta(minutes=30), day_end_limit)
-
-            if stop_dt <= start_dt:
-                stop_dt = min(start_dt + timedelta(minutes=30), day_end_limit)
-
-            if stop_dt > start_dt:
-                prog = ET.Element(
-                    "programme",
-                    attrib={
-                        "start": start_dt.strftime(f"%Y%m%d%H%M%S {TZ_OFFSET}"),
-                        "stop": stop_dt.strftime(f"%Y%m%d%H%M%S {TZ_OFFSET}"),
-                        "channel": channel_id,
-                    },
-                )
-                title_el = ET.SubElement(prog, "title", attrib={"lang": "it"})
-                title_el.text = title
-                programmes.append(prog)
-
-    return programmes
-
-
-def inject_manga_into_xmltv(
-    tv_root: ET.Element,
-    channel_id: str = MANGA_CHANNEL_ID,
-    base_date: datetime | None = None,
-    days_forward: int = KEEP_DAYS_FORWARD,
-) -> tuple[ET.Element, int]:
-    """
-    Rimuove eventuali <programme> o <channel> precedenti con lo stesso channel_id
-    per evitare conflitti/duplicati, poi inserisce quelli aggiornati da Man-ga.
-    Restituisce (tv_root, numero_programmi_inseriti).
-    """
-    for existing_ch in list(tv_root.findall("channel")):
-        if existing_ch.get("id") == channel_id:
-            tv_root.remove(existing_ch)
-
-    for existing_prog in list(tv_root.findall("programme")):
-        if existing_prog.get("channel") == channel_id:
-            tv_root.remove(existing_prog)
-
-    ch_el = ET.Element("channel", attrib={"id": channel_id})
-    disp_el = ET.SubElement(ch_el, "display-name", attrib={"lang": "it"})
-    disp_el.text = "Man-ga"
-    tv_root.append(ch_el)
-
-    manga_progs = fetch_manga_programmes(
-        channel_id=channel_id,
-        base_date=base_date,
-        days_forward=days_forward,
-    )
-    for prog_el in manga_progs:
-        tv_root.append(prog_el)
-
-    return tv_root, len(manga_progs)
 
 
 def normalize_name(text):
@@ -595,20 +417,6 @@ def generate_unified_epg():
     fixed_source = download_and_parse_xml(FIXED_EPG_SOURCE, timeout=20)
     if fixed_source is not None:
         ingest_fixed_epg(fixed_source, root, seen_channels, protected_channel_ids, fixed_progs)
-
-    # Inserisce Man-ga dalla guida web sui giorni configurati senza conflitti
-    manga_key = MANGA_CHANNEL_ID.lower()
-    if manga_key not in protected_channel_ids:
-        _, manga_count = inject_manga_into_xmltv(
-            root,
-            channel_id=MANGA_CHANNEL_ID,
-            base_date=start_day,
-            days_forward=KEEP_DAYS_FORWARD,
-        )
-        seen_channels.add(manga_key)
-        protected_channel_ids.add(manga_key)
-        per_channel_kept[manga_key] = manga_count
-        print(f"[Man-ga] Inseriti {manga_count} programmi per '{MANGA_CHANNEL_ID}'.")
 
     source_to_targets, target_priority, _ = build_source_lookup()
     all_sources = [SKY_UK_SOURCE] + ALL_IT_AND_MULTI_SOURCES
