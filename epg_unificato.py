@@ -1,14 +1,15 @@
+import gzip
 import os
 import re
-import gzip
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 
 SKY_UK_SOURCE = "https://www.open-epg.com/files/unitedkingdom.xml.gz"
 
+# Fonti snelle: disattiva o rimuovi quelle globali/pesanti se non ti servono
 ALL_IT_AND_MULTI_SOURCES = [
-    "https://iptv-epg.org/files/epg-it.xml.gz",
+    #"https://iptv-epg.org/files/epg-it.xml.gz",
     "https://epgshare01.online/epgshare01/epg_ripper_IT1.xml.gz",
     "https://epgshare01.online/epgshare01/epg_ripper_CH1.xml.gz",
     "https://epgshare01.online/epgshare01/epg_ripper_PLEX1.xml.gz",
@@ -27,12 +28,11 @@ KEEP_DAYS_FORWARD = 2
 MAX_PROGS_PER_CHANNEL = 30
 MAX_SKY_UK_PROGS = 60
 MAX_FILE_SIZE_MB = 45.0
-STRICT_ALLOWLIST = False  # Modalità prudente: override mirato + altri canali attivi
+STRICT_ALLOWLIST = True  # Più leggero e mirato: tiene canali mappati, fissi e music fallback
 
 SKY_UK_ID = "SkySportsFootball.uk"
 SKY_UK_ICON = "https://images.open-epg.com/x469.png"
 
-# Radio / Web TV senza guida dinamica nel report -> programma fisso "Music"
 MUSIC_FALLBACK_CHANNELS = {
     "DanceTVBestOf.it": "Dance TV Best Of",
     "DanceTVTechHouseTerrace.it": "Dance TV Tech House Terrace",
@@ -78,7 +78,6 @@ MUSIC_FALLBACK_CHANNELS = {
     "BarazaTVRelaxing.it": "Baraza TV Relaxing",
 }
 
-# Override mirati: tvg-id finale -> lista ordinata di (porzione_url_fonte, id_nel_file_sorgente)
 ALLOWED_CHANNELS = {
     "SkySportsFootball.uk": [("unitedkingdom.xml.gz", "SkySportsFootball.uk")],
     "Rai1.it": [("epg-it.xml.gz", "Rai1.it"), ("epg_ripper_IT1.xml.gz", "Rai1.it"), ("epg_ripper_CH1.xml.gz", "Rai.1.ch")],
@@ -111,10 +110,10 @@ ALLOWED_CHANNELS = {
     "GIALLO.it": [("epg-it.xml.gz", "GIALLO.it"), ("epg_ripper_IT1.xml.gz", "Giallo.TV.it"), ("epg_ripper_CH1.xml.gz", "Giallo.ch")],
     "TOPcrime.it": [("epg-it.xml.gz", "TOPcrime.it"), ("epg_ripper_IT1.xml.gz", "Top.Crime.it"), ("epg_ripper_CH1.xml.gz", "Top.Crime.ch")],
     "Boing.it": [("epg-it.xml.gz", "Boing.it"), ("epg_ripper_IT1.xml.gz", "Boing.it")],
-    "K2.it": [("epg-it.xml.gz", "K2.it"), ("ep_ripper_CH1.xml.gz", "K2.ch")],
+    "K2.it": [("epg-it.xml.gz", "K2.it"), ("epg_ripper_CH1.xml.gz", "K2.ch")],
     "RaiGulp.it": [("epg-it.xml.gz", "RaiGulp.it"), ("epg_ripper_IT1.xml.gz", "RaiGulp.it"), ("epg_ripper_CH1.xml.gz", "Rai.Gulp.ch")],
     "RaiYoyo.it": [("epg-it.xml.gz", "RaiYoyo.it"), ("epg_ripper_IT1.xml.gz", "RaiYoyo.it"), ("epg_ripper_CH1.xml.gz", "Rai.Yoyo.ch")],
-    "-frisbee-.it": [("epg-it.xml.gz", "-frisbee-.it"), ("ep_ripper_CH1.xml.gz", "Frisbee.ch")],
+    "-frisbee-.it": [("epg-it.xml.gz", "-frisbee-.it"), ("epg_ripper_CH1.xml.gz", "Frisbee.ch")],
     "Cartoonito.uk": [("epg-it.xml.gz", "CARTOONITO.it"), ("epg_ripper_IT1.xml.gz", "Cartoonito.it"), ("unitedkingdom.xml.gz", "Cartoonito.uk")],
     "Super!.it": [("epg-it.xml.gz", "Super!.it"), ("epg_ripper_IT1.xml.gz", "Super!.it"), ("epg_ripper_CH1.xml.gz", "Super!.ch")],
     "RaiNews.it": [("epg-it.xml.gz", "RaiNews.it"), ("epg_ripper_IT1.xml.gz", "RaiNews24.it"), ("epg_ripper_CH1.xml.gz", "Rai.News.24.ch")],
@@ -135,7 +134,6 @@ ALLOWED_CHANNELS = {
     "ItalianFishingTV.it": [("epg-it.xml.gz", "ItalianFishingTV.it")],
     "RSILA1.it": [("epg-it.xml.gz", "RSILA1.it"), ("epg_ripper_CH1.xml.gz", "RSI.La.1.ch")],
     "RSILA2.it": [("epg-it.xml.gz", "RSILA2.it"), ("epg_ripper_CH1.xml.gz", "RSI.LA.2.ch")],
-    # Pluto / Plex / Rakuten con riscontro
     "IT2200009F9": [("epg_ripper_RAKUTEN1.xml.gz", "IT:.Per.Caso.TV.be")],
     "IT2000003B8": [("epg_ripper_RAKUTEN1.xml.gz", "IT:.Vita.da.Strega.be")],
     "IT2400001AE": [("epg_ripper_RAKUTEN1.xml.gz", "IT:.Top.Gear.be"), ("epg_ripper_PLEX1.xml.gz", "plex.tv.Top.Gear.plex")],
@@ -246,16 +244,6 @@ ALLOWED_CHANNELS = {
 }
 
 
-def normalize_name(text):
-    if not text:
-        return ""
-    t = str(text).lower().strip()
-    t = re.sub(r"\.(it|uk|ch|de|fr|es|us|be|plex)$", "", t)
-    t = re.sub(r"\b(hd|fhd|uhd|4k|sd|plus|\+|it|ita)\b", "", t)
-    t = re.sub(r"[^a-z0-9]+", "", t)
-    return t
-
-
 def parse_xmltv_date(date_str):
     if not date_str:
         return None
@@ -292,79 +280,52 @@ def download_and_parse_xml(url, timeout=20):
         xml_text = xml_text.lstrip("\ufeff").strip()
         if not xml_text.startswith("<"):
             raise ValueError("Risposta non XML")
-
         return ET.fromstring(xml_text)
     except Exception as e:
         print(f"Avviso download/parsing {url}: {e}")
         return None
 
 
+def _copy_elem(elem):
+    attrib = {k: v for k, v in elem.attrib.items() if isinstance(k, str) and v is not None}
+    copied = ET.Element(elem.tag.strip(), attrib=attrib)
+    copied.text = elem.text
+    for child in elem:
+        if isinstance(child.tag, str) and child.tag.strip():
+            copied.append(_copy_elem(child))
+    return copied
+
+
 def clone_programme(programme, target_ch_id):
-    prog_attrib = {
-        k: v for k, v in programme.attrib.items() if k != "channel" and v is not None
-    }
-    prog_attrib["channel"] = target_ch_id
-    prog_copy = ET.Element("programme", attrib=prog_attrib)
-
-    for child in programme:
-        if not isinstance(child.tag, str) or not child.tag.strip():
-            continue
-        c_attrib = {k: v for k, v in child.attrib.items() if isinstance(k, str) and v is not None}
-        child_copy = ET.SubElement(prog_copy, child.tag.strip(), attrib=c_attrib)
-        child_copy.text = child.text
-        for sub in child:
-            if not isinstance(sub.tag, str) or not sub.tag.strip():
-                continue
-            s_attrib = {k: v for k, v in sub.attrib.items() if isinstance(k, str) and v is not None}
-            sub_copy = ET.SubElement(child_copy, sub.tag.strip(), attrib=s_attrib)
-            sub_copy.text = sub.text
-
+    prog_copy = _copy_elem(programme)
+    prog_copy.set("channel", target_ch_id)
     return prog_copy
 
 
-def build_music_fallback_entries(start_day, end_day, seen_channels, protected_channel_ids, per_channel_kept):
-    added_channels = 0
-    added_progs = 0
-    progs = []
-
-    for ch_id, display_name in MUSIC_FALLBACK_CHANNELS.items():
-        c_key = ch_id.lower()
-        if c_key in protected_channel_ids or per_channel_kept.get(c_key, 0) > 0:
-            continue
-
-        if c_key not in seen_channels:
-            seen_channels.add(c_key)
-            added_channels += 1
-
-        cur = start_day
-        while cur <= end_day:
-            s_str = cur.strftime("%Y%m%d000000 +0100")
-            e_str = cur.strftime("%Y%m%d235959 +0100")
-            prog = ET.Element("programme", attrib={"start": s_str, "stop": e_str, "channel": ch_id})
-            ET.SubElement(prog, "title", attrib={"lang": "it"}).text = "Music"
-            ET.SubElement(prog, "desc", attrib={"lang": "it"}).text = f"{display_name} - Music"
-            progs.append(prog)
-            added_progs += 1
-            cur += timedelta(days=1)
-
-    return added_channels, added_progs, progs
+def _add_channel_once(root, seen_channels, ch_id, display_names=None, icon_src=None):
+    c_key = ch_id.lower()
+    if c_key in seen_channels:
+        return
+    seen_channels.add(c_key)
+    ch_el = ET.SubElement(root, "channel", attrib={"id": ch_id})
+    names = [n.strip() for n in (display_names or []) if n and n.strip()]
+    for name in (names[:2] or [ch_id]):
+        ET.SubElement(ch_el, "display-name").text = name
+    if icon_src:
+        ET.SubElement(ch_el, "icon", attrib={"src": icon_src})
 
 
-def build_source_lookup():
-    source_to_targets = {}
-    target_priority = {}
-    all_mapped_source_ids = set()
-
-    for target_id, pairs in ALLOWED_CHANNELS.items():
-        t_low = target_id.lower()
-        for idx, (src_key, src_ch_id) in enumerate(pairs):
-            s_key = src_key.strip().lower()
-            s_ch = src_ch_id.strip().lower()
-            source_to_targets.setdefault(s_key, []).append((target_id, s_ch))
-            target_priority[(t_low, s_key)] = idx
-            all_mapped_source_ids.add((s_key, s_ch))
-
-    return source_to_targets, target_priority, all_mapped_source_ids
+def _extract_channel_meta(src_ch_el, fallback_id, default_icon=None):
+    dn_text = fallback_id
+    icon_src = default_icon
+    if src_ch_el is not None:
+        dn_el = src_ch_el.find("display-name")
+        if dn_el is not None and (dn_el.text or "").strip():
+            dn_text = dn_el.text.strip()
+        ic_el = src_ch_el.find("icon")
+        if ic_el is not None and (ic_el.get("src") or "").strip():
+            icon_src = ic_el.get("src").strip()
+    return [dn_text], icon_src
 
 
 def ingest_fixed_epg(source, root, seen_channels, protected_channel_ids, fixed_progs):
@@ -372,40 +333,60 @@ def ingest_fixed_epg(source, root, seen_channels, protected_channel_ids, fixed_p
         ch_id = (channel.get("id") or "").strip()
         if not ch_id:
             continue
-        c_key = ch_id.lower()
-        protected_channel_ids.add(c_key)
-
-        if c_key not in seen_channels:
-            seen_channels.add(c_key)
-            ch_copy = ET.SubElement(root, "channel", attrib={"id": ch_id})
-            display_names = [
-                (dn.text or "").strip()
-                for dn in channel.findall("display-name")
-                if (dn.text or "").strip()
-            ]
-            if display_names:
-                for dn_text in display_names[:2]:
-                    ET.SubElement(ch_copy, "display-name").text = dn_text
-            else:
-                ET.SubElement(ch_copy, "display-name").text = ch_id
-            icon_elem = channel.find("icon")
-            if icon_elem is not None and (icon_elem.get("src") or "").strip():
-                ET.SubElement(ch_copy, "icon", attrib={"src": icon_elem.get("src").strip()})
+        protected_channel_ids.add(ch_id.lower())
+        display_names = [(dn.text or "").strip() for dn in channel.findall("display-name")]
+        icon_elem = channel.find("icon")
+        icon_src = (icon_elem.get("src") or "").strip() if icon_elem is not None else None
+        _add_channel_once(root, seen_channels, ch_id, display_names, icon_src or None)
 
     for programme in source.findall("programme"):
         ch_ref = (programme.get("channel") or "").strip()
-        if not ch_ref:
+        if ch_ref:
+            protected_channel_ids.add(ch_ref.lower())
+            fixed_progs.append(clone_programme(programme, ch_ref))
+
+
+def build_source_lookup():
+    source_to_targets = {}
+    for target_id, pairs in ALLOWED_CHANNELS.items():
+        for src_key, src_ch_id in pairs:
+            source_to_targets.setdefault(src_key.strip().lower(), []).append(
+                (target_id, src_ch_id.strip().lower())
+            )
+    return source_to_targets
+
+
+def build_music_fallback_entries(start_day, end_day, seen_channels, protected_channel_ids, per_channel_kept):
+    progs = []
+    for ch_id, display_name in MUSIC_FALLBACK_CHANNELS.items():
+        c_key = ch_id.lower()
+        if c_key in protected_channel_ids or per_channel_kept.get(c_key, 0) > 0:
             continue
-        protected_channel_ids.add(ch_ref.lower())
-        fixed_progs.append(clone_programme(programme, ch_ref))
+        seen_channels.add(c_key)
+
+        cur = start_day
+        while cur <= end_day:
+            prog = ET.Element(
+                "programme",
+                attrib={
+                    "start": cur.strftime("%Y%m%d000000 +0100"),
+                    "stop": cur.strftime("%Y%m%d235959 +0100"),
+                    "channel": ch_id,
+                },
+            )
+            ET.SubElement(prog, "title", attrib={"lang": "it"}).text = "Music"
+            ET.SubElement(prog, "desc", attrib={"lang": "it"}).text = f"{display_name} - Music"
+            progs.append(prog)
+            cur += timedelta(days=1)
+
+    return progs
 
 
 def generate_unified_epg():
     root = ET.Element("tv", attrib={"generator-info-name": "Epg-Unificato"})
-    now = datetime.now()
-    start_day = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=KEEP_DAYS_BACK)
-    end_day = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=KEEP_DAYS_FORWARD)
-    min_dt = start_day
+    today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    start_day = today - timedelta(days=KEEP_DAYS_BACK)
+    end_day = today + timedelta(days=KEEP_DAYS_FORWARD)
     max_dt = end_day.replace(hour=23, minute=59, second=59, microsecond=0)
 
     seen_channels = set()
@@ -418,25 +399,23 @@ def generate_unified_epg():
     if fixed_source is not None:
         ingest_fixed_epg(fixed_source, root, seen_channels, protected_channel_ids, fixed_progs)
 
-    source_to_targets, target_priority, _ = build_source_lookup()
-    all_sources = [SKY_UK_SOURCE] + ALL_IT_AND_MULTI_SOURCES
+    source_to_targets = build_source_lookup()
 
-    for src_url in all_sources:
+    for src_url in [SKY_UK_SOURCE] + ALL_IT_AND_MULTI_SOURCES:
         src_root = download_and_parse_xml(src_url, timeout=25)
         if src_root is None:
             continue
 
         src_low = src_url.lower()
         matched_keys = [k for k in source_to_targets if k in src_low]
-
-        src_channels = {}
-        for ch in src_root.findall("channel"):
-            cid = (ch.get("id") or "").strip()
-            if cid:
-                src_channels[cid.lower()] = ch
+        src_channels = {
+            (ch.get("id") or "").strip().lower(): ch
+            for ch in src_root.findall("channel")
+            if (ch.get("id") or "").strip()
+        }
 
         for prog in src_root.findall("programme"):
-            if not is_programme_in_window(prog, min_dt, max_dt):
+            if not is_programme_in_window(prog, start_day, max_dt):
                 continue
 
             orig_ch = (prog.get("channel") or "").strip()
@@ -447,81 +426,45 @@ def generate_unified_epg():
             mapped = False
             for s_key in matched_keys:
                 for target_id, src_ch_id in source_to_targets[s_key]:
-                    if orig_low == src_ch_id:
-                        t_low = target_id.lower()
-                        if t_low in protected_channel_ids:
-                            mapped = True
-                            break
-
-                        prio = target_priority.get((t_low, s_key), 99)
-                        max_allowed = MAX_SKY_UK_PROGS if target_id == SKY_UK_ID else MAX_PROGS_PER_CHANNEL
-                        if per_channel_kept.get(t_low, 0) >= max_allowed:
-                            mapped = True
-                            continue
-
-                        if t_low not in seen_channels:
-                            seen_channels.add(t_low)
-                            ch_el = ET.SubElement(root, "channel", attrib={"id": target_id})
-                            src_ch_el = src_channels.get(orig_low)
-                            dn_text = None
-                            icon_src = SKY_UK_ICON if target_id == SKY_UK_ID else None
-                            if src_ch_el is not None:
-                                dn_el = src_ch_el.find("display-name")
-                                if dn_el is not None and (dn_el.text or "").strip():
-                                    dn_text = dn_el.text.strip()
-                                ic_el = src_ch_el.find("icon")
-                                if ic_el is not None and (ic_el.get("src") or "").strip():
-                                    icon_src = ic_el.get("src").strip()
-                            ET.SubElement(ch_el, "display-name").text = dn_text or target_id
-                            if icon_src:
-                                ET.SubElement(ch_el, "icon", attrib={"src": icon_src})
-
-                        other_progs.append(clone_programme(prog, target_id))
-                        per_channel_kept[t_low] = per_channel_kept.get(t_low, 0) + 1
+                    if orig_low != src_ch_id:
+                        continue
+                    t_low = target_id.lower()
+                    if t_low in protected_channel_ids:
                         mapped = True
                         break
+
+                    max_allowed = MAX_SKY_UK_PROGS if target_id == SKY_UK_ID else MAX_PROGS_PER_CHANNEL
+                    if per_channel_kept.get(t_low, 0) >= max_allowed:
+                        mapped = True
+                        continue
+
+                    default_icon = SKY_UK_ICON if target_id == SKY_UK_ID else None
+                    names, icon_src = _extract_channel_meta(src_channels.get(orig_low), target_id, default_icon)
+                    _add_channel_once(root, seen_channels, target_id, names, icon_src)
+                    other_progs.append(clone_programme(prog, target_id))
+                    per_channel_kept[t_low] = per_channel_kept.get(t_low, 0) + 1
+                    mapped = True
+                    break
                 if mapped:
                     break
 
             if not mapped and not STRICT_ALLOWLIST:
-                if orig_low in protected_channel_ids:
+                if orig_low in protected_channel_ids or per_channel_kept.get(orig_low, 0) >= MAX_PROGS_PER_CHANNEL:
                     continue
-                if per_channel_kept.get(orig_low, 0) >= MAX_PROGS_PER_CHANNEL:
-                    continue
-                if orig_low not in seen_channels:
-                    seen_channels.add(orig_low)
-                    ch_el = ET.SubElement(root, "channel", attrib={"id": orig_ch})
-                    src_ch_el = src_channels.get(orig_low)
-                    dn_text = orig_ch
-                    icon_src = None
-                    if src_ch_el is not None:
-                        dn_el = src_ch_el.find("display-name")
-                        if dn_el is not None and (dn_el.text or "").strip():
-                            dn_text = dn_el.text.strip()
-                        ic_el = src_ch_el.find("icon")
-                        if ic_el is not None and (ic_el.get("src") or "").strip():
-                            icon_src = ic_el.get("src").strip()
-                    ET.SubElement(ch_el, "display-name").text = dn_text
-                    if icon_src:
-                        ET.SubElement(ch_el, "icon", attrib={"src": icon_src})
-
+                names, icon_src = _extract_channel_meta(src_channels.get(orig_low), orig_ch)
+                _add_channel_once(root, seen_channels, orig_ch, names, icon_src)
                 other_progs.append(clone_programme(prog, orig_ch))
                 per_channel_kept[orig_low] = per_channel_kept.get(orig_low, 0) + 1
 
-    _, _, fallback_progs = build_music_fallback_entries(
+    fallback_progs = build_music_fallback_entries(
         start_day, end_day, seen_channels, protected_channel_ids, per_channel_kept
     )
 
-    for fp in fixed_progs:
-        root.append(fp)
-    for op in other_progs:
-        root.append(op)
-    for bp in fallback_progs:
-        root.append(bp)
+    for prog in fixed_progs + other_progs + fallback_progs:
+        root.append(prog)
 
     ET.indent(root, space="  ")
-    tree = ET.ElementTree(root)
-    tree.write(OUTPUT_FILE, encoding="utf-8", xml_declaration=True)
+    ET.ElementTree(root).write(OUTPUT_FILE, encoding="utf-8", xml_declaration=True)
 
     size_mb = os.path.getsize(OUTPUT_FILE) / (1024 * 1024)
     print(f"Salvato {OUTPUT_FILE} ({size_mb:.2f} MB, canali: {len(seen_channels)}).")
